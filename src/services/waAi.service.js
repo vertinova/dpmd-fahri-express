@@ -51,6 +51,7 @@ const muat = async (kunci) => {
 		catatan: typeof meta.catatan === 'string' ? meta.catatan : '', // ingatan AI tentang kontak ini
 		pemilikTerakhir: Number(meta.pemilikTerakhir) || 0, // waktu terakhir pemilik mengetik dari HP
 		ambilAlih: Number(meta.ambilAlih) || 0, // "Lanjutkan dengan AI": balasan pemilik sebelum ini diabaikan
+		transkrip: Array.isArray(meta.transkrip) ? meta.transkrip : [], // [{ id, ts, teks }] pesan suara terakhir
 		chatId: meta.chatId || null, // jid tujuan balasan (tempat pesan terakhir datang)
 		aksi: meta.aksi || null,
 		nomor: meta.nomor || null,
@@ -85,7 +86,7 @@ const simpan = (kunci, s) => {
 		 ON CONFLICT (chat_id) DO UPDATE SET diam_sampai = EXCLUDED.diam_sampai, jadwal_balas = EXCLUDED.jadwal_balas,
 		   antre = EXCLUDED.antre, riwayat = EXCLUDED.riwayat, balasan = EXCLUDED.balasan, meta = EXCLUDED.meta, diperbarui = NOW()`,
 		[kunci, s.diamSampai, s.jadwal, JSON.stringify(s.antre), JSON.stringify(s.riwayat), JSON.stringify(s.balasan),
-			JSON.stringify({ alihTerakhir: s.alihTerakhir, terusTerakhir: s.terusTerakhir, catatan: s.catatan, pemilikTerakhir: s.pemilikTerakhir, ambilAlih: s.ambilAlih, chatId: s.chatId, aksi: s.aksi, nomor: s.nomor, jid: [...s.jid] })],
+			JSON.stringify({ alihTerakhir: s.alihTerakhir, terusTerakhir: s.terusTerakhir, catatan: s.catatan, pemilikTerakhir: s.pemilikTerakhir, ambilAlih: s.ambilAlih, transkrip: s.transkrip, chatId: s.chatId, aksi: s.aksi, nomor: s.nomor, jid: [...s.jid] })],
 	)).catch((e) => logger.warn(`WA AI: gagal menyimpan state ${kunci}: ${e.message}`));
 	return s.tulis;
 };
@@ -243,12 +244,47 @@ const infoKontak = async (s, nomor) => {
 	}
 };
 
+const adalahSuara = (m) => String(m?.media?.mimetype || '').startsWith('audio/') || m?.type === 'ptt' || m?._data?.type === 'ptt';
+
 // Teks satu pesan WAHA (webhook maupun riwayat), beserta kutipan yang dibalasnya.
-const teksPesan = (m) => {
+// Riwayat WAHA tidak memuat transkrip pesan suara: diambil dari s.transkrip (id, atau timestamp bila id beda bentuk).
+const teksPesan = (m, s = null) => {
 	let t = String(m?.body || '').trim().slice(0, MAKS_PANJANG_PESAN);
-	if (!t && m?.hasMedia) t = '[mengirim lampiran tanpa teks]';
+	if (!t && m?.hasMedia && s) t = s.transkrip.find((x) => x.id === m.id || (x.ts === m.timestamp && !m.fromMe))?.teks || '';
+	if (!t && m?.hasMedia) t = adalahSuara(m) ? '[mengirim pesan suara]' : '[mengirim lampiran tanpa teks]';
 	const kutip = String(m?.replyTo?.body || '').trim().slice(0, 200);
 	return t && kutip ? `(membalas "${kutip}") ${t}` : t;
+};
+
+// --- Pesan suara: berkas dari WAHA → whisper.cpp (CT 108, env WHISPER_URL) ---
+// Voice note opus ±2 KB/detik: 1 MB ≈ 8 menit. Lebih dari itu tidak ditranskripsi.
+const MAKS_SUARA_BYTE = 1024 * 1024;
+
+const transkripsi = async (p) => {
+	if (!process.env.WHISPER_URL || !adalahSuara(p)) return null;
+	let media = p.media;
+	if (!media?.url && p.id) {
+		// Webhook tanpa media: minta WAHA mengunduhnya.
+		const chatJid = p.fromMe ? p.to : p.from;
+		media = (await wahaGet(`/api/${session()}/chats/${encodeURIComponent(chatJid)}/messages/${encodeURIComponent(p.id)}?downloadMedia=true`))?.media;
+	}
+	if (!media?.url) throw new Error('berkas suara tidak tersedia dari WAHA');
+	// WAHA menulis URL berkas dengan host internalnya sendiri (localhost:3000).
+	const r = await fetch(`${process.env.WAHA_URL}${new URL(media.url).pathname}`, {
+		headers: { 'X-Api-Key': process.env.WAHA_API_KEY || '' },
+		signal: AbortSignal.timeout(30000),
+	});
+	if (!r.ok) throw new Error(`unduh suara HTTP ${r.status}`);
+	const isi = Buffer.from(await r.arrayBuffer());
+	if (isi.length > MAKS_SUARA_BYTE) throw new Error('pesan suara terlalu panjang');
+	const fd = new FormData();
+	fd.append('file', new Blob([isi], { type: media.mimetype || 'audio/ogg' }), 'suara.ogg');
+	fd.append('language', 'id');
+	fd.append('temperature', '0');
+	fd.append('response_format', 'json');
+	const w = await fetch(`${process.env.WHISPER_URL.replace(/\/$/, '')}/inference`, { method: 'POST', body: fd, signal: AbortSignal.timeout(180000) });
+	if (!w.ok) throw new Error(`whisper HTTP ${w.status}`);
+	return String((await w.json())?.text || '').replace(/\s+/g, ' ').trim().slice(0, MAKS_PANJANG_PESAN) || null;
 };
 
 const mdtk = (t) => (t > 1e12 ? t : t * 1000);
@@ -312,10 +348,10 @@ const tindakan = (cfg, nomor, tersimpan) => {
 
 // Riwayat WAHA → pesan LLM: pesan pemilik dan bot sama-sama "assistant" agar AI meniru gaya pemilik
 // dan tahu apa yang sudah dijawab. Hanya 24 jam terakhir; selalu diakhiri pesan pengirim.
-const keLLM = (riwayat, antre) => {
+const keLLM = (riwayat, antre, s = null) => {
 	const hasil = [];
 	for (const m of riwayat.filter((x) => Date.now() - mdtk(x.timestamp) < 24 * JAM)) {
-		const content = teksPesan(m);
+		const content = teksPesan(m, s);
 		if (!content) continue;
 		const role = m.fromMe ? 'assistant' : 'user';
 		const akhir = hasil[hasil.length - 1];
@@ -565,7 +601,7 @@ const kirimBalasan = async (chatId, s) => {
 	if (pakaiAi) {
 		tambahRiwayat(s, 'user', antre);
 		await simpan(chatId, s);
-		const pesan = dariWaha ? keLLM(dariWaha, antre) : s.riwayat;
+		const pesan = dariWaha ? keLLM(dariWaha, antre, s) : s.riwayat;
 		ket = dariWaha ? `konteks: ${pesan.length} giliran dari riwayat WAHA` : 'riwayat WAHA tidak tersedia, konteks cadangan';
 
 		if (cfg.jalur_cepat) {
@@ -716,7 +752,7 @@ const terima = async (body) => {
 	const s = await ambil(chatId);
 	s.jid.add(asal);
 	s.terakhir = now;
-	const teks = teksPesan(p);
+	let teks = teksPesan(p);
 
 	if (p.fromMe) {
 		// Pemilik mengetik dari HP: diam dulu. Pesan yang belum dijawab AI dianggap sudah dijawab pemilik.
@@ -746,6 +782,18 @@ const terima = async (body) => {
 		t = tindakan(cfg, info.pn, info.tersimpan);
 	}
 	if (t.aksi === 'diam') return catat('diabaikan', chatId, { nama: info?.nama, alasan: t.alasan });
+	// Pesan suara ditranskripsi hanya untuk chat yang memang dilayani; gagal = tetap "[mengirim pesan suara]".
+	if (!String(p.body || '').trim() && adalahSuara(p)) {
+		try {
+			const hasil = await transkripsi(p);
+			if (hasil) {
+				teks = `[pesan suara] ${hasil}`;
+				s.transkrip = [...s.transkrip, { id: p.id, ts: p.timestamp, teks }].slice(-10);
+			}
+		} catch (e) {
+			logger.warn(`WA AI: transkripsi pesan suara ${chatId} gagal: ${e.message}`);
+		}
+	}
 	if (!teks) return;
 
 	if (now < s.diamSampai) {

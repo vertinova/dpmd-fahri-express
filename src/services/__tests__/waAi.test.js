@@ -893,3 +893,47 @@ test('jalur cepat: mesin ragu → tetap lewat jeda & LLM; sakelar mati → tidak
 	await waAi.terima(masuk('628778@c.us', 'status bankeu?'));
 	expect(akunWa.siapCepat).not.toHaveBeenCalled();
 });
+
+describe('pesan suara', () => {
+	const suara = (extra = {}) => masuk('1@c.us', '', {
+		id: 'v1', hasMedia: true, timestamp: detik(0),
+		media: { url: 'http://localhost:3000/api/files/default/x.oga', mimetype: 'audio/ogg; codecs=opus' }, ...extra,
+	});
+	let whisperOk;
+	beforeEach(() => {
+		process.env.WHISPER_URL = 'http://whisper.test';
+		whisperOk = true;
+		const asli = global.fetch;
+		global.fetch = jest.fn(async (url, opsi) => {
+			if (url.includes('/api/files/')) return { ok: true, arrayBuffer: async () => new ArrayBuffer(10) };
+			if (url.includes('/inference')) return whisperOk ? { ok: true, json: async () => ({ text: ' status bankeu  desa kami ' }) } : { ok: false, status: 503 };
+			return asli(url, opsi);
+		});
+	});
+	afterEach(() => { delete process.env.WHISPER_URL; });
+
+	test('ditranskripsi; transkrip sampai ke LLM walau riwayat WAHA hanya berisi lampiran', async () => {
+		riwayat = [{ id: 'v1', fromMe: false, hasMedia: true, body: '', timestamp: detik(0) }];
+		await waAi.terima(suara());
+		// URL localhost dari WAHA diganti WAHA_URL.
+		expect(urls()).toContain('http://waha.test/api/files/default/x.oga');
+		await maju(11);
+		expect(kirim()).toHaveLength(1);
+		expect(JSON.stringify(llmPesan())).toContain('[pesan suara] status bankeu desa kami');
+		expect(JSON.stringify(llmPesan())).not.toContain('lampiran');
+	});
+
+	test('whisper gagal: tetap diproses sebagai "[mengirim pesan suara]"', async () => {
+		whisperOk = false;
+		await waAi.terima(suara());
+		await maju(11);
+		expect(kirim()).toHaveLength(1);
+		expect(JSON.stringify(llmPesan())).toContain('[mengirim pesan suara]');
+	});
+
+	test('tanpa WHISPER_URL: tidak mengunduh berkas', async () => {
+		delete process.env.WHISPER_URL;
+		await waAi.terima(suara());
+		expect(urls().some((u) => u.includes('/api/files/'))).toBe(false);
+	});
+});
