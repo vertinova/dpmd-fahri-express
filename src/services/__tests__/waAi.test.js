@@ -188,3 +188,13 @@ test('@lid yang tidak bisa dipetakan: diam', async () => {
 	await maju(11);
 	expect(kirim()).toHaveLength(0);
 });
+
+test('pesan lanjutan setelah AI membalas: jeda 1 menit, bukan 10', async () => {
+	await waAi.terima(masuk('628777@c.us', 'Punten pak'));
+	await maju(11);
+	expect(kirim()).toHaveLength(1);
+
+	await waAi.terima(masuk('628777@c.us', 'Saya lupa sandi'));
+	await maju(2);
+	expect(kirim()).toHaveLength(2);
+});

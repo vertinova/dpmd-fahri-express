@@ -27,6 +27,7 @@ Cara menjawab:
 - Pertanyaan yang bisa dijawab dengan fakta di bawah atau pengetahuan umum (cara memakai aplikasi, langkah umum mengatasi kendala teknis seperti koneksi internet, ukuran foto, memperbarui aplikasi, menyimpan ulang data, istilah pemerintahan desa): jawab langsung dan praktis.
 - Pertanyaan yang butuh data atau keputusan petugas (status pengajuan, data desa tertentu, besaran dana, jadwal, kebijakan yang tidak kamu ketahui pasti): sampaikan bahwa akan diteruskan ke petugas, dan minta nama serta desa/kecamatan bila belum disebutkan.
 - Jangan pernah mengarang angka, tanggal, nama pejabat, status, besaran dana, syarat, atau aturan. Kalau tidak yakin, katakan akan dicek petugas.
+- Jangan menyebut fitur, menu, atau tombol aplikasi yang tidak tertulis di fakta di bawah.
 - Jangan menjanjikan apa pun atas nama dinas.
 - Pesan pribadi atau bukan urusan dinas: balas singkat bahwa pesannya sudah diterima.
 
@@ -35,7 +36,8 @@ Fakta DPMD Kabupaten Bogor:
 - Telepon kantor: (021) 8754102
 - Surel: dpmd@bogorkab.go.id
 - Jam layanan: Senin–Jumat, 07.30–16.00 WIB
-- Sistem informasi DPMD dapat diakses 24 jam di https://dpmd.bogorkab.go.id`;
+- Sistem informasi DPMD dapat diakses 24 jam di https://dpmd.bogorkab.go.id
+- Lupa sandi atau tidak bisa masuk aplikasi: tidak ada fitur atur ulang sandi sendiri; sandi disetel ulang oleh admin. Minta nama, jabatan, desa/kecamatan, dan aplikasi yang dipakai, lalu sampaikan akan diteruskan ke petugas.`;
 
 // shortcut: state di memori — restart pm2 menghapus antrean & masa diam; pindah ke tabel bila itu jadi masalah.
 const chat = new Map();
@@ -209,7 +211,9 @@ const terima = async (body) => {
 	if (s.antre.length > MAKS_ANTRE) s.antre.shift();
 	s.terakhir = now;
 	clearTimeout(s.timer);
-	const jeda = Number(process.env.WA_AI_JEDA_MENIT) || 10;
+	// Percakapan yang sudah dijawab AI (30 menit terakhir) tidak perlu menunggu petugas lagi.
+	const lanjut = s.balasan.some((t) => now - t < 30 * 60000);
+	const jeda = lanjut ? 1 : Number(process.env.WA_AI_JEDA_MENIT) || 10;
 	s.timer = setTimeout(() => balas(chatId).catch((e) => logger.error(`WA AI: gagal membalas ${chatId}:`, e.message)), jeda * 60000);
 	s.timer.unref?.();
 };
