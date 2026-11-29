@@ -339,10 +339,21 @@ const susunAlat = async (s, kontak) => {
 	};
 
 	let pelaku = null;
+	let wilayah = null;
 	try {
-		pelaku = akunWa.pelakuGema(await akunWa.akunDpmd(nomor));
+		const akun = await akunWa.akunDpmd(nomor);
+		pelaku = akunWa.pelakuGema(akun);
+		if (!pelaku) wilayah = await akunWa.wilayahAkun(akun);
 	} catch (e) {
 		logger.warn(`WA AI: gagal mencocokkan akun DPMD ${nomor}: ${e.message}`);
+	}
+	if (wilayah) {
+		const nama = wilayah.desa ? `Desa ${wilayah.desa.nama}, Kecamatan ${wilayah.kecamatan?.nama || '—'}` : `Kecamatan ${wilayah.kecamatan.nama}`;
+		catatan.push(`Pengirim adalah akun admin ${nama} di sistem DPMD. Data yang boleh disampaikan hanya milik ${wilayah.desa ? 'desanya' : 'desa-desa di kecamatannya'}.`);
+		tambah(wilayah.desa ? 'data_desa_saya' : 'data_kecamatan_saya',
+			`Data DPMD untuk ${nama} saja: profil desa, aparatur, BUM Desa, produk hukum, kelembagaan, usulan Bantuan Keuangan beserta statusnya, dan keuangan/dana desa. Panggil hanya bila pertanyaannya butuh data.`,
+			{ pertanyaan: { type: 'string', description: 'Pertanyaan data, kalimat lengkap' } }, ['pertanyaan'],
+			({ pertanyaan }) => akunWa.tanyaWilayah(pertanyaan, wilayah));
 	}
 	if (pelaku) {
 		catatan.push(`Pengirim terdaftar di sistem DPMD sebagai ${pelaku.name} (${pelaku.role}).`);

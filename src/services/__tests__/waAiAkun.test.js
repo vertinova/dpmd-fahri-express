@@ -197,3 +197,84 @@ test('kontakAdminDesa: desa ganda minta kecamatan; desa tunggal beri nama & WA; 
 	expect(await akun.kontakAdminDesa({ desa: 'cibinong' })).toMatch(/belum punya nomor WhatsApp admin desa/);
 	expect(await akun.kontakAdminDesa({ desa: 'x' })).toMatch(/belum jelas/);
 });
+
+// --- Data wilayah untuk akun desa / kecamatan ---
+
+jest.mock('../gemaKamus.service', () => ({
+	muatKamus: jest.fn(async () => ({
+		kecamatan: [{ id: 1n, nama: 'Cibinong' }, { id: 2n, nama: 'Ciawi' }],
+		desa: [
+			{ id: 10n, nama: 'Pakansari', kecamatan: 'Cibinong', kecamatan_id: 1n },
+			{ id: 11n, nama: 'Sukamaju', kecamatan: 'Cibinong', kecamatan_id: 1n },
+			{ id: 12n, nama: 'Sukamaju', kecamatan: 'Ciawi', kecamatan_id: 2n },
+		],
+	})),
+}));
+jest.mock('../gemaMesin.service', () => ({ analisis: jest.fn(), cariJawaban: jest.fn() }));
+const mesin = require('../gemaMesin.service');
+const dasarA = (lain = {}) => ({ teks: 'x', desa: null, kecamatan: null, desaKembar: null, nilai: null, jabatan: null, topik: null, mintaAktif: false, mintaBadanHukum: false, ...lain });
+
+test('wilayahAkun: desa & kecamatan dari kamus; peran lain / desa tak dikenal → null', async () => {
+	expect((await akun.wilayahAkun({ role: 'desa', desa_id: 10 })).desa.nama).toBe('Pakansari');
+	expect((await akun.wilayahAkun({ role: 'desa', desa_id: 10 })).kecamatan.nama).toBe('Cibinong');
+	expect((await akun.wilayahAkun({ role: 'kecamatan', kecamatan_id: 2 })).kecamatan.nama).toBe('Ciawi');
+	expect(await akun.wilayahAkun({ role: 'desa', desa_id: 999 })).toBeNull();
+	expect(await akun.wilayahAkun({ role: 'perangkat_desa', desa_id: 10 })).toBeNull();
+	expect(await akun.wilayahAkun(null)).toBeNull();
+});
+
+test('tanyaWilayah desa: menyebut desa lain → ditolak terus terang; tanpa menyebut → desa sendiri', async () => {
+	const w = await akun.wilayahAkun({ role: 'desa', desa_id: 10 });
+	mesin.cariJawaban.mockClear();
+	mesin.analisis.mockResolvedValue(dasarA({ topik: 'bankeu', desa: { id: 12n, nama: 'Sukamaju', kecamatan_id: 2n } }));
+	expect(await akun.tanyaWilayah('status bankeu desa sukamaju', w)).toMatch(/hanya bisa melihat data Desa Pakansari/);
+	mesin.analisis.mockResolvedValue(dasarA({ topik: 'bankeu', kecamatan: { id: 2n, nama: 'Ciawi' } }));
+	expect(await akun.tanyaWilayah('bankeu ciawi', w)).toMatch(/hanya bisa melihat/);
+	expect(mesin.cariJawaban).not.toHaveBeenCalled();
+	mesin.analisis.mockResolvedValue(dasarA({ topik: 'bankeu', kecamatan: { id: 1n, nama: 'Cibinong' } }));
+	mesin.cariJawaban.mockResolvedValue({ maksud: 'daftar-bankeu', kalimat: 'Ada 2 usulan.', kolom: [{ kunci: 'status', label: 'Status' }], baris: [{ status: 'diverifikasi' }], total: 2 });
+	const t = await akun.tanyaWilayah('status bankeu desa sukamaju', w);
+	const a = mesin.cariJawaban.mock.calls.at(-1)[0];
+	expect(a.desa.nama).toBe('Pakansari');
+	expect(a.kecamatan.nama).toBe('Cibinong');
+	expect(mesin.cariJawaban.mock.calls.at(-1)[1]).toBeNull();
+	expect(t).toContain('Ada 2 usulan.');
+	expect(t).toContain('Status: diverifikasi');
+});
+
+test('tanyaWilayah desa: penyaring nilai/jabatan di topik desa dipaksa jadi rapor desa sendiri', async () => {
+	const w = await akun.wilayahAkun({ role: 'desa', desa_id: 10 });
+	mesin.analisis.mockResolvedValue(dasarA({ topik: 'desa', nilai: { kolom: 'status_desa', nilai: 'Maju' } }));
+	mesin.cariJawaban.mockResolvedValue({ maksud: 'rapor-desa', kalimat: 'Desa Pakansari.', rincian: [{ label: 'Status desa', nilai: 'Maju' }] });
+	expect(await akun.tanyaWilayah('desa maju mana saja', w)).toContain('Status desa: Maju');
+	expect(mesin.cariJawaban.mock.calls.at(-1)[0]).toMatchObject({ topik: null, nilai: null, desa: expect.objectContaining({ nama: 'Pakansari' }) });
+});
+
+test('tanyaWilayah: akun pegawai ditutup, pencarian menyeluruh tidak dibocorkan', async () => {
+	const w = await akun.wilayahAkun({ role: 'desa', desa_id: 10 });
+	mesin.analisis.mockResolvedValue(dasarA({ topik: 'akun-pegawai' }));
+	mesin.cariJawaban.mockClear();
+	expect(await akun.tanyaWilayah('reset sandi pegawai budi', w)).toMatch(/tidak tersedia/);
+	expect(mesin.cariJawaban).not.toHaveBeenCalled();
+	mesin.analisis.mockResolvedValue(dasarA());
+	mesin.cariJawaban.mockResolvedValue({ maksud: 'pencarian-menyeluruh', kalimat: 'Rahasia se-kabupaten', total: 9 });
+	const t = await akun.tanyaWilayah('apa saja', w);
+	expect(t).toMatch(/Belum ada data/);
+	expect(t).not.toContain('Rahasia');
+});
+
+test('tanyaWilayah kecamatan: desa di luar kecamatan ditolak; desa kembar diselesaikan oleh kecamatan sendiri', async () => {
+	const w = await akun.wilayahAkun({ role: 'kecamatan', kecamatan_id: 1 });
+	mesin.cariJawaban.mockClear();
+	mesin.analisis.mockResolvedValue(dasarA({ topik: 'bumdes', desa: { id: 12n, nama: 'Sukamaju', kecamatan_id: 2n } }));
+	expect(await akun.tanyaWilayah('bumdes sukamaju ciawi', w)).toMatch(/hanya bisa melihat data desa-desa di Kecamatan Cibinong/);
+	expect(mesin.cariJawaban).not.toHaveBeenCalled();
+
+	mesin.analisis.mockResolvedValue(dasarA({ topik: 'bumdes', desaKembar: [{ id: 11n, nama: 'Sukamaju', kecamatan_id: 1n }, { id: 12n, nama: 'Sukamaju', kecamatan_id: 2n }] }));
+	mesin.cariJawaban.mockResolvedValue({ maksud: 'daftar-bumdes', kalimat: 'BUMDes Sukamaju.' });
+	await akun.tanyaWilayah('bumdes sukamaju', w);
+	const a = mesin.cariJawaban.mock.calls.at(-1)[0];
+	expect(String(a.desa.id)).toBe('11');
+	expect(a.desaKembar).toBeNull();
+	expect(a.kecamatan.nama).toBe('Cibinong');
+});

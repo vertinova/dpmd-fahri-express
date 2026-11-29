@@ -621,6 +621,8 @@ jest.mock('../waAiAkun.service', () => ({
 	tanyaDpmd: jest.fn(async () => 'Kecamatan Cibinong punya 12 desa.'),
 	catatPermintaan: jest.fn(async () => 'Permintaan #1 tercatat. Sandi BELUM berubah.'),
 	jumlahMenunggu: jest.fn(async () => 0),
+	wilayahAkun: jest.fn(async () => null),
+	tanyaWilayah: jest.fn(async () => 'Desa Pakansari: 2 usulan bankeu, 1 diverifikasi.'),
 }));
 const akunWa = require('../waAiAkun.service');
 
@@ -736,4 +738,19 @@ test('ketikan pemilik (source=app) yang kebetulan sama dengan teks bot tetap dia
 	await waAi.terima(masuk('1@c.us', 'lagi'));
 	await maju(2);
 	expect(kirim()).toHaveLength(1);
+});
+
+test('alat: akun admin desa → data_desa_saya (terkunci desanya), tanpa data_dpmd', async () => {
+	const w = { peran: 'desa', desa: { id: 10, nama: 'Pakansari' }, kecamatan: { id: 1, nama: 'Cibinong' } };
+	akunWa.akunDpmd.mockResolvedValueOnce({ id: 5, name: 'Desa Pakansari', role: 'desa', desa_id: 10 });
+	akunWa.wilayahAkun.mockResolvedValueOnce(w);
+	putaranLLM([panggil('data_desa_saya', { pertanyaan: 'status bankeu kami?' }), { content: 'Ada 2 usulan, 1 sudah diverifikasi.' }]);
+	await waAi.terima(masuk('628666@c.us', 'status bankeu kami?'));
+	await maju(11);
+	const nama = panggilLLM()[0].tools.map((t) => t.function.name);
+	expect(nama).toContain('data_desa_saya');
+	expect(nama).not.toContain('data_dpmd');
+	expect(panggilLLM()[0].messages[0].content).toContain('admin Desa Pakansari, Kecamatan Cibinong');
+	expect(akunWa.tanyaWilayah).toHaveBeenCalledWith('status bankeu kami?', w);
+	expect(JSON.parse(kirim()[0][1].body).text).toBe('Ada 2 usulan, 1 sudah diverifikasi.');
 });

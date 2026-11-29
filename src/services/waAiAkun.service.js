@@ -55,13 +55,69 @@ const pelakuGema = (akun) => (akun && PERAN_INTERNAL_DPMD.includes(String(akun.r
 
 const potong = (teks) => (teks.length > MAKS_HASIL_ALAT ? `${teks.slice(0, MAKS_HASIL_ALAT)}…` : teks);
 
+// Hasil mesin Gema (kalimat + rincian + tabel) → teks ringkas untuk model.
+const ringkasHasil = (h) => {
+	const kolom = (h.kolom || []).slice(0, 6);
+	const rincian = (h.rincian || []).slice(0, 12).map((r) => `${r.label}: ${r.nilai}`);
+	const baris = (h.baris || []).slice(0, 8).map((b) => kolom.map((k) => `${k.label}: ${b[k.kunci] ?? '—'}`).join('; '));
+	return potong([h.kalimat, ...rincian, ...baris, h.total > baris.length && baris.length ? `(total ${h.total} baris, tampil ${baris.length})` : '']
+		.filter(Boolean).join('\n'));
+};
+
 const tanyaDpmd = async (pertanyaan, pelaku, nomor) => {
 	const gema = require('./gemaLLM.service');
-	const h = await gema.jawab(String(pertanyaan).slice(0, 500), pelaku, `wa:${nomor}`);
-	const kolom = (h.kolom || []).slice(0, 5);
-	const baris = (h.baris || []).slice(0, 8).map((b) => kolom.map((k) => `${k.label}: ${b[k.kunci] ?? '—'}`).join('; '));
-	return potong([h.kalimat, ...baris, h.total > baris.length ? `(total ${h.total} baris, tampil ${baris.length})` : '']
-		.filter(Boolean).join('\n'));
+	return ringkasHasil(await gema.jawab(String(pertanyaan).slice(0, 500), pelaku, `wa:${nomor}`));
+};
+
+// --- Data wilayah untuk akun admin desa & kecamatan ---
+// Gema (data_dpmd) tidak membatasi per desa, jadi akun desa/kecamatan memakai mesin
+// deterministiknya dengan desa/kecamatan DIPAKSA ke milik akun; topik yang tidak
+// tersaring wilayah (akun pegawai, pencarian menyeluruh) ditutup.
+
+const wilayahAkun = async (akun) => {
+	const peran = String(akun?.role || '');
+	if (peran !== 'desa' && peran !== 'kecamatan') return null;
+	const { muatKamus } = require('./gemaKamus.service');
+	const kamus = await muatKamus();
+	if (peran === 'desa') {
+		const desa = kamus.desa.find((d) => String(d.id) === String(akun.desa_id));
+		if (!desa) return null;
+		return { peran, desa, kecamatan: kamus.kecamatan.find((k) => String(k.id) === String(desa.kecamatan_id)) || null };
+	}
+	const kecamatan = kamus.kecamatan.find((k) => String(k.id) === String(akun.kecamatan_id));
+	return kecamatan ? { peran, desa: null, kecamatan } : null;
+};
+
+const tanyaWilayah = async (pertanyaan, w) => {
+	const mesin = require('./gemaMesin.service');
+	const a = await mesin.analisis(String(pertanyaan).slice(0, 500));
+	if (a.topik === 'akun-pegawai') return 'Data akun tidak tersedia lewat chat ini.';
+
+	const sama = (x, y) => String(x) === String(y);
+	const lain = (nama) => `Akun ini hanya bisa melihat data ${nama}; data wilayah lain yang ditanyakan tidak bisa diberikan lewat chat ini.`;
+
+	if (w.peran === 'desa') {
+		// Menyebut desa/kecamatan lain: jujur menolak, bukan diam-diam menjawab dengan data desanya sendiri.
+		const desaLain = (a.desa && !sama(a.desa.id, w.desa.id)) || (a.desaKembar && !a.desaKembar.some((d) => sama(d.id, w.desa.id)));
+		if (desaLain || (a.kecamatan && !sama(a.kecamatan.id, w.desa.kecamatan_id))) return lain(`Desa ${w.desa.nama}`);
+		Object.assign(a, { desa: w.desa, kecamatan: w.kecamatan, desaKembar: null });
+		// Penyaring nilai/jabatan di topik desa jatuh ke daftar se-kecamatan: paksa ke rapor desanya sendiri.
+		if (!a.topik || a.topik === 'desa') Object.assign(a, { topik: null, nilai: null, jabatan: null, mintaAktif: false, mintaBadanHukum: false });
+	} else {
+		if (a.kecamatan && !sama(a.kecamatan.id, w.kecamatan.id)) return lain(`desa-desa di Kecamatan ${w.kecamatan.nama}`);
+		if (a.desaKembar) {
+			const di = a.desaKembar.filter((d) => sama(d.kecamatan_id, w.kecamatan.id));
+			if (di.length !== 1) return lain(`desa-desa di Kecamatan ${w.kecamatan.nama}`);
+			a.desa = di[0];
+			a.desaKembar = null;
+		}
+		if (a.desa && !sama(a.desa.kecamatan_id, w.kecamatan.id)) return lain(`desa-desa di Kecamatan ${w.kecamatan.nama}`);
+		a.kecamatan = w.kecamatan;
+	}
+
+	const h = await mesin.cariJawaban(a, null);
+	if (h.maksud === 'pencarian-menyeluruh') return 'Belum ada data yang cocok untuk pertanyaan itu. Sampaikan akan dicek dan dibalas langsung.';
+	return ringkasHasil(h);
 };
 
 // --- FORBASI (endpoint integrasi di backend FORBASI CT 111) ---
@@ -327,6 +383,6 @@ const tolak = async (id, pengelola, wa) => {
 };
 
 module.exports = {
-	akunDpmd, pelakuGema, tanyaDpmd, forbasiSiap, tanyaForbasi, kontakAdminDesa,
+	akunDpmd, pelakuGema, tanyaDpmd, wilayahAkun, tanyaWilayah, forbasiSiap, tanyaForbasi, kontakAdminDesa,
 	catatPermintaan, daftarPermintaan, jumlahMenunggu, kandidat, setujui, tolak,
 };
