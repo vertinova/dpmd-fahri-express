@@ -359,8 +359,13 @@ const susunAlat = async (s, kontak) => {
 		{ sistem: { type: 'string', enum: ['dpmd', 'forbasi'] }, akun: { type: 'string', description: 'Nama akun, email, atau username yang disebut pengirim' } }, ['sistem', 'akun'],
 		({ sistem, akun }) => akunWa.catatPermintaan({ sistem, kata: akun, nomor, jid: s.chatId, namaWa: kontak?.nama }));
 
+	tambah('kontak_admin_desa', 'Nama dan nomor WhatsApp admin desa dari satu desa di Kabupaten Bogor. Pakai bila pengirim adalah perangkat/staf desa yang lupa sandi, minta reset, atau belum punya akun untuk fitur tertentu: akun tingkat desa diurus admin desanya.',
+		{ desa: { type: 'string', description: 'Nama desa' }, kecamatan: { type: 'string', description: 'Nama kecamatan bila disebut' } }, ['desa'],
+		(args) => akunWa.kontakAdminDesa(args));
+
 	catatan.push('Alat: pakai data_dpmd/data_forbasi untuk pertanyaan data dan sampaikan hasilnya ringkas dengan bahasa chat; jangan menambah angka atau status yang tidak ada di hasil alat. Bila alat gagal atau tidak tersedia, katakan nanti dicek dan dibalas langsung.');
 	catatan.push('Lupa sandi: tanyakan sistemnya (DPMD atau FORBASI) dan nama akun/email/username bila belum disebut, lalu panggil catat_permintaan_reset_sandi. Sampaikan admin akan memeriksa dan sandi baru dikirim lewat chat ini. Jangan pernah menyebut, menebak, atau mengarang sandi.');
+	catatan.push('Akun DPMD tingkat desa (perangkat desa, staf desa, atau orang yang belum punya akun untuk fitur desa tertentu): reset sandi dan pembuatan akun diurus admin desa dari desa itu. Tanyakan nama desanya bila belum jelas, panggil kontak_admin_desa, lalu sebutkan nama dan nomor WhatsApp admin desa itu apa adanya agar pengirim bisa menghubunginya. Bila catat_permintaan_reset_sandi menjawab "TIDAK dicatat", ikuti arahan admin desa di jawabannya.');
 	return { definisi, peta, catatan: catatan.join('\n') };
 };
 

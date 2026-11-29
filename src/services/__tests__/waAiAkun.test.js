@@ -123,3 +123,77 @@ test('tolak: status ditolak dan pemberitahuan sopan ke peminta', async () => {
 	expect(statusAkhir()).toBe('ditolak');
 	expect(wa.kirimTeks).toHaveBeenCalledWith('628111@c.us', expect.stringMatching(/belum bisa kami proses/));
 });
+
+// --- Akun tingkat desa → admin desa ---
+
+const desaTiruan = (sql, p) => {
+	if (sql.includes('FROM desas d LEFT JOIN kecamatans k ON k.id = d.kecamatan_id WHERE d.id')) return [{ nama: 'Cibinong', kecamatan: 'Cibinong' }];
+	if (sql.includes("role = 'desa' AND is_active = TRUE AND desa_id")) return [{ name: 'Admin Cibinong', no_hp: '0812-3456-7890' }];
+	return null;
+};
+
+test('reset sandi perangkat desa: TIDAK dicatat, diarahkan ke nama & WhatsApp admin desanya', async () => {
+	kueri.mockImplementation(async (sql, p) => {
+		const d = desaTiruan(sql, p);
+		if (d) return d;
+		if (sql.includes('COUNT(*)')) return [{ n: 0 }];
+		if (sql.includes('aparatur_desa_id IN')) return [{ role: 'perangkat_desa', desa_id: 3 }];
+		return [];
+	});
+	const t = await akun.catatPermintaan({ sistem: 'dpmd', kata: '3201xxxx', nomor: '628111', jid: 'j' });
+	expect(t).toMatch(/TIDAK dicatat/);
+	expect(t).toContain('Admin Cibinong (WhatsApp +6281234567890)');
+	expect(t).toContain('Desa Cibinong, Kecamatan Cibinong');
+	expect(kueri.mock.calls.some(([sql]) => sql.startsWith('INSERT'))).toBe(false);
+});
+
+test('reset sandi admin desa sendiri (role desa) tetap dicatat untuk pengelola', async () => {
+	kueri.mockImplementation(async (sql) => {
+		if (sql.includes('COUNT(*)')) return [{ n: 0 }];
+		if (sql.includes('aparatur_desa_id IN')) return [{ role: 'desa', desa_id: 3 }];
+		if (sql.startsWith('INSERT')) return [{ id: 8 }];
+		return [];
+	});
+	expect(await akun.catatPermintaan({ sistem: 'dpmd', kata: 'admin cibinong', nomor: '628111', jid: 'j' })).toMatch(/#8 tercatat/);
+});
+
+test('reset sandi: kata cocok ke akun dari dua desa berbeda → tidak ditebak, tetap dicatat', async () => {
+	kueri.mockImplementation(async (sql) => {
+		if (sql.includes('COUNT(*)')) return [{ n: 0 }];
+		if (sql.includes('aparatur_desa_id IN')) return [{ role: 'perangkat_desa', desa_id: 3 }, { role: 'perangkat_desa', desa_id: 4 }];
+		if (sql.startsWith('INSERT')) return [{ id: 9 }];
+		return [];
+	});
+	expect(await akun.catatPermintaan({ sistem: 'dpmd', kata: 'budi', nomor: '628111', jid: 'j' })).toMatch(/#9 tercatat/);
+});
+
+test('reset sandi: kata tak ditemukan, nomor pengirim milik perangkat desa → arahkan ke admin desanya', async () => {
+	kueri.mockImplementation(async (sql, p) => {
+		const d = desaTiruan(sql, p);
+		if (d) return d;
+		if (sql.includes('COUNT(*)')) return [{ n: 0 }];
+		if (sql.includes('LIMIT 2') && sql.includes('regexp_replace')) return [{ id: 5, role: 'perangkat_desa', desa_id: 3 }];
+		return [];
+	});
+	expect(await akun.catatPermintaan({ sistem: 'dpmd', kata: 'saya sendiri', nomor: '628111', jid: 'j' })).toMatch(/TIDAK dicatat[\s\S]*Admin Cibinong/);
+});
+
+test('kontakAdminDesa: desa ganda minta kecamatan; desa tunggal beri nama & WA; tanpa nomor → kantor desa', async () => {
+	kueri.mockImplementation(async (sql, p) => {
+		if (sql.includes('WHERE d.nama ILIKE')) return [{ id: 1, nama: 'Sukamaju', kecamatan: 'A' }, { id: 2, nama: 'Sukamaju', kecamatan: 'B' }];
+		return [];
+	});
+	expect(await akun.kontakAdminDesa({ desa: 'Desa Sukamaju' })).toMatch(/beberapa desa[\s\S]*Kec. A[\s\S]*Kec. B/);
+
+	kueri.mockImplementation(async (sql, p) => desaTiruan(sql, p) || (sql.includes('WHERE d.nama ILIKE') ? [{ id: 3, nama: 'Cibinong', kecamatan: 'Cibinong' }] : []));
+	expect(await akun.kontakAdminDesa({ desa: 'cibinong' })).toMatch(/Admin Cibinong \(WhatsApp \+6281234567890\)/);
+
+	kueri.mockImplementation(async (sql) => {
+		if (sql.includes('WHERE d.nama ILIKE')) return [{ id: 3, nama: 'Cibinong', kecamatan: 'Cibinong' }];
+		if (sql.includes('WHERE d.id')) return [{ nama: 'Cibinong', kecamatan: 'Cibinong' }];
+		if (sql.includes("role = 'desa'")) return [{ name: 'Admin', no_hp: null }];
+		return [];
+	});
+	expect(await akun.kontakAdminDesa({ desa: 'cibinong' })).toMatch(/belum punya nomor WhatsApp admin desa/);
+	expect(await akun.kontakAdminDesa({ desa: 'x' })).toMatch(/belum jelas/);
+});
