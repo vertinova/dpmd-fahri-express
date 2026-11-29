@@ -684,14 +684,33 @@ const panggil = (name, args) => ({ content: null, tool_calls: [{ id: 'c1', type:
 
 test('alat: nomor tanpa akun DPMD → tanpa data_dpmd; reset sandi tetap bisa dicatat', async () => {
 	akunWa.akunDpmd.mockResolvedValueOnce(null);
-	putaranLLM([panggil('catat_permintaan_reset_sandi', { sistem: 'dpmd', akun: 'budi@desa.id' }), { content: 'Baik, admin akan cek dulu ya.' }]);
+	putaranLLM([panggil('catat_permintaan_reset_sandi', { sistem: 'dpmd', akun: 'budi@desa.id', program: 'bumdes' }), { content: 'Baik, admin akan cek dulu ya.' }]);
 	await waAi.terima(masuk('628111@c.us', 'saya lupa sandi dpmd, akun budi@desa.id'));
 	await maju(11);
 	const [p1, p2] = panggilLLM();
 	expect(p1.tools.map((t) => t.function.name)).toEqual(['catat_permintaan_reset_sandi', 'teruskan_ke_pemilik', 'ingat_tentang_kontak', 'kontak_admin_desa', 'panduan_aplikasi']);
-	expect(akunWa.catatPermintaan).toHaveBeenCalledWith(expect.objectContaining({ sistem: 'dpmd', kata: 'budi@desa.id', nomor: '628111', jid: '628111@c.us' }));
+	expect(akunWa.catatPermintaan).toHaveBeenCalledWith(expect.objectContaining({ sistem: 'dpmd', kata: 'budi@desa.id', program: 'bumdes', nomor: '628111', jid: '628111@c.us' }));
 	expect(p2.messages.at(-1)).toMatchObject({ role: 'tool', tool_call_id: 'c1', content: expect.stringContaining('BELUM berubah') });
 	expect(JSON.parse(kirim()[0][1].body).text).toBe('Baik, admin akan cek dulu ya.');
+});
+
+test('alat: catatan prompt memuat PIC ASTA DESA dari buku kontak WAHA, nama mirip tidak terpilih', async () => {
+	waAi._resetPicAsta();
+	akunWa.akunDpmd.mockResolvedValueOnce(null);
+	putaranLLM([{ content: 'Halo.' }]);
+	const dasar = global.fetch;
+	global.fetch = jest.fn(async (url, opsi) => (String(url).includes('/api/contacts/all')
+		? { ok: true, json: async () => [{ id: '6282222222222@c.us', name: 'Ayu Dira Pemdes' }, { id: '6281111111111@c.us', name: 'Ayu Dpmd' }] }
+		: dasar(url, opsi)));
+	const llm = dasar;
+	await waAi.terima(masuk('628555@c.us', 'siapa yang urus aturan honor asta desa?'));
+	await maju(11);
+	const sistem = JSON.parse(llm.mock.calls.find((c) => c[0].includes('/chat/completions'))[1].body).messages[0].content;
+	expect(sistem).toContain('PIC ASTA DESA');
+	expect(sistem).toContain('+6281111111111');
+	expect(sistem).not.toContain('6282222222222');
+	global.fetch = dasar;
+	waAi._resetPicAsta();
 });
 
 test('alat: reset sandi tanpa aplikasi disebut pengirim → tidak dicatat, model disuruh bertanya', async () => {
@@ -735,7 +754,7 @@ test('alat: akun desa (bukan peran Gema) → tanpa data_dpmd', async () => {
 });
 
 test('alat: model meminta alat terus-menerus → putaran terakhir tanpa alat, tetap ada jawaban', async () => {
-	putaranLLM([1, 2, 3].map(() => panggil('catat_permintaan_reset_sandi', { sistem: 'dpmd', akun: 'x1' })).concat([{ content: 'Sudah dicatat.' }]));
+	putaranLLM([1, 2, 3].map(() => panggil('catat_permintaan_reset_sandi', { sistem: 'dpmd', akun: 'x1', program: 'bumdes' })).concat([{ content: 'Sudah dicatat.' }]));
 	await waAi.terima(masuk('628444@c.us', 'reset sandi'));
 	await maju(11);
 	const p = panggilLLM();

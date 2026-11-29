@@ -279,10 +279,19 @@ const ambilRekapAsta = async () => {
 };
 
 // Nama wilayah ASTA DESA ditulis bebas ("Ds. Sukamaju 1"): disamakan seperti indeks wilayah di sana.
-const normWil = (x) => String(x || '').toLowerCase().trim()
-	.replace(/^(kec\.|kecamatan\s|ds\.|desa\s|kel\.|kelurahan\s)\s*/, '')
-	.replace(/\s+satu$|\s*1$/, 'i').replace(/\s+dua$|\s*2$/, 'ii')
-	.replace(/[^a-z0-9]/g, '');
+const AWALAN_WIL = /^(kec\.|kecamatan\s|ds\.|desa\s|kel\.|kelurahan\s)\s*/i;
+// Ejaan ASTA DESA yang berbeda dari DPMD (dicek ke data produksi 29 Nov 2026); sengaja eksplisit,
+// bukan pencocokan mirip, karena nama seperti Cibadak/Cibodas bisa tertukar.
+const EJAAN_ASTA = { cihideungilir: 'cihideunghilir', ciarutenudik: 'ciaruteunudik', pedurenan: 'padurenan', linggarmukti: 'ligarmukti', pamagarsari: 'pamegarsari' };
+const normWil = (x) => {
+	const n = String(x || '').toLowerCase().trim()
+		.replace(AWALAN_WIL, '')
+		.replace(/\s+satu$|\s*1$/, 'i').replace(/\s+dua$|\s*2$/, 'ii')
+		.replace(/[^a-z0-9]/g, '');
+	return EJAAN_ASTA[n] || n;
+};
+// Untuk ditampilkan: "Ds. Curugbitung" → "Curugbitung" (label "Desa …" sudah ditulis pemanggil).
+const namaWil = (x) => String(x || '').trim().replace(AWALAN_WIL, '');
 
 const nfAsta = new Intl.NumberFormat('id-ID');
 
@@ -327,20 +336,20 @@ const tanyaAsta = async ({ kecamatan, desa } = {}, cakupan = {}) => {
 	if (desa) {
 		// Nama desa kembar di kecamatan berbeda: minta penanya memilih.
 		if (!kecamatan && new Set(pilih.map((r) => normWil(r.kecamatan))).size > 1) {
-			return `Ada beberapa Desa ${desa}: ${pilih.map((r) => `Kecamatan ${r.kecamatan}`).join(', ')}. Tanyakan kecamatannya.`;
+			return `Ada beberapa Desa ${desa}: ${pilih.map((r) => `Kecamatan ${namaWil(r.kecamatan)}`).join(', ')}. Tanyakan kecamatannya.`;
 		}
-		return potong([per, ...pilih.map((r) => barisAsta(`Desa ${r.desa}, Kecamatan ${r.kecamatan}`, jumlahkanAsta([r])))].join('\n'));
+		return potong([per, ...pilih.map((r) => barisAsta(`Desa ${namaWil(r.desa)}, Kecamatan ${namaWil(r.kecamatan)}`, jumlahkanAsta([r])))].join('\n'));
 	}
 	if (kecamatan) {
 		const desaUrut = [...pilih].sort((a, b) => b.keluarga - a.keluarga);
-		return potong([per, barisAsta(`Kecamatan ${pilih[0].kecamatan} (${desaUrut.length} desa)`, jumlahkanAsta(pilih)),
-			'Per desa:', ...desaUrut.map((r) => barisAsta(r.desa, jumlahkanAsta([r]), false))].join('\n'));
+		return potong([per, barisAsta(`Kecamatan ${namaWil(pilih[0].kecamatan)} (${desaUrut.length} desa)`, jumlahkanAsta(pilih)),
+			'Per desa:', ...desaUrut.map((r) => barisAsta(namaWil(r.desa), jumlahkanAsta([r]), false))].join('\n'));
 	}
 	const perKec = new Map();
 	for (const r of pilih) perKec.set(r.kecamatan, [...(perKec.get(r.kecamatan) || []), r]);
 	const kecUrut = [...perKec.entries()].map(([k, rs]) => [k, jumlahkanAsta(rs)]).sort((a, b) => b[1].keluarga - a[1].keluarga);
 	return potong([per, barisAsta('Se-Kabupaten Bogor', jumlahkanAsta(pilih)), 'Per kecamatan:',
-		...kecUrut.map(([k, t]) => barisAsta(k, t, false))].join('\n'));
+		...kecUrut.map(([k, t]) => barisAsta(namaWil(k), t, false))].join('\n'));
 };
 
 const _resetAsta = () => { rekapAsta = null; menghitungAsta = null; };
@@ -369,8 +378,23 @@ const tanyaForbasi = async (pertanyaan, nomor) => {
 
 // --- Admin desa: pengelola akun tingkat desa (perangkat desa, staf desa) ---
 
-// Akun milik desa selain admin desanya sendiri: sandi & akun barunya diurus admin desa, bukan DPMD.
-const akunTingkatDesa = (a) => Boolean(a?.desa_id) && String(a.role) !== 'desa';
+// Akun DPMD dibuat per program: operator desa (role 'desa') memegang izin per fitur dan dikelola
+// Admin Desa (role 'admin_desa'); akun lain dikelola DPMD.
+const PROGRAM_DPMD = {
+	bankeu: { label: 'Bantuan Keuangan (termasuk Bankeu Perubahan & LPJ Bantuan Provinsi)', operatorDesa: true },
+	bumdes: { label: 'BUMDes', operatorDesa: true },
+	kerjasama: { label: 'Kerja Sama Desa', operatorDesa: true },
+	kelembagaan: { label: 'Kelembagaan (RT/RW, Posyandu, LPM, PKK, Karang Taruna)', operatorDesa: true },
+	pemdes: { label: 'Perangkat Desa, Profil Desa, atau Produk Hukum', operatorDesa: true },
+	presensi: { label: 'Presensi perangkat desa (login NIPD)' },
+	admin_desa: { label: 'Admin Desa (pengelola akun desa)' },
+	kecamatan: { label: 'Kecamatan' },
+	dinas: { label: 'Dinas terkait / verifikator dinas' },
+	pegawai: { label: 'Pegawai DPMD' },
+};
+
+// Operator program desa (role 'desa') dikelola Admin Desa (role 'admin_desa').
+const akunTingkatDesa = (a) => Boolean(a?.desa_id) && String(a.role) === 'desa';
 
 const formatNoHp = (no) => {
 	let d = String(no || '').replace(/\D/g, '');
@@ -386,19 +410,19 @@ const kontakDesa = async (desaId) => {
 	);
 	if (!desa) return null;
 	const admin = await kueri(
-		"SELECT name, no_hp FROM users WHERE role = 'desa' AND is_active = TRUE AND desa_id = ? ORDER BY id LIMIT 2",
+		"SELECT name, no_hp FROM users WHERE role = 'admin_desa' AND is_active = TRUE AND desa_id = ? ORDER BY id LIMIT 2",
 		[desaId],
 	);
 	const tempat = `Desa ${desa.nama}${desa.kecamatan ? `, Kecamatan ${desa.kecamatan}` : ''}`;
 	const ada = admin.map((a) => ({ nama: a.name, wa: formatNoHp(a.no_hp) })).filter((a) => a.wa);
 	if (!ada.length) {
-		return `${tempat} belum punya nomor WhatsApp admin desa yang terdaftar. Arahkan pengirim ke kantor desanya, atau ke Bidang Pemerintahan Desa DPMD bila tetap buntu.`;
+		return `${tempat} belum punya nomor WhatsApp Admin Desa yang terdaftar. Arahkan pengirim ke kantor desanya, atau ke Bidang Pemerintahan Desa DPMD bila tetap buntu.`;
 	}
-	return `Admin desa ${tempat}: ${ada.map((a) => `${a.nama} (WhatsApp ${a.wa})`).join('; ')}. `
+	return `Admin Desa ${tempat}: ${ada.map((a) => `${a.nama} (WhatsApp ${a.wa})`).join('; ')}. `
 		+ 'Sampaikan nama dan nomor WhatsApp itu persis apa adanya ke pengirim, dan minta ia menghubunginya.';
 };
 
-const ARAHAN_DESA = 'Akun tingkat desa (perangkat desa/staf desa) dikelola admin desa: lupa sandi, reset, dan pembuatan akun untuk fitur tertentu diurus admin desa dari desa itu. ';
+const ARAHAN_DESA = 'Akun operator desa per program (Bantuan Keuangan, BUMDes, Kerja Sama Desa, Kelembagaan, Perangkat Desa/Profil/Produk Hukum) dikelola Admin Desa: lupa sandi, reset, dan pembuatan akun diurus Admin Desa dari desa itu lewat menu Manajemen Akun. ';
 
 // Dipanggil alat model: cari desa dari nama (opsional kecamatan) lalu kembalikan kontak admin desanya.
 const kontakAdminDesa = async ({ desa, kecamatan }) => {
@@ -420,10 +444,11 @@ const kontakAdminDesa = async ({ desa, kecamatan }) => {
 
 // --- Permintaan reset sandi ---
 
-const KOLOM = `id, sistem, kata, nomor, jid, nama_wa, status, dibuat, diproses, oleh, akun_label, catatan`;
+const KOLOM = `id, sistem, kata, nomor, jid, nama_wa, status, dibuat, diproses, oleh, akun_label, catatan, program`;
 
 const rapikan = (b) => ({
 	...b,
+	program_label: PROGRAM_DPMD[b.program]?.label || null,
 	dibuat: b.dibuat ? new Date(b.dibuat).toISOString() : null,
 	diproses: b.diproses ? new Date(b.diproses).toISOString() : null,
 });
@@ -452,8 +477,9 @@ const desaPengelola = async (kata, nomor) => {
 
 // Dipanggil alat model. Mengembalikan teks untuk model; tidak pernah mengubah sandi.
 const TANPA_AKUN = '(tidak disebut)';
-const catatPermintaan = async ({ sistem, kata, nomor, jid, namaWa }) => {
+const catatPermintaan = async ({ sistem, kata, program, nomor, jid, namaWa }) => {
 	if (!['dpmd', 'forbasi'].includes(sistem)) return 'Sistem harus dpmd atau forbasi; tanyakan dulu ke pengirim.';
+	if (sistem === 'dpmd' && !PROGRAM_DPMD[program]) return 'Program akunnya belum jelas: tanyakan dulu akun itu dipakai untuk program/menu apa di aplikasi DPMD (setiap program punya akun sendiri), lalu panggil lagi dengan program itu.';
 	// DPMD boleh tanpa nama akun: satu orang bisa punya beberapa akun, pengelola mengecek di Manajemen Akun.
 	const k = String(kata || '').trim().slice(0, 100) || (sistem === 'dpmd' ? TANPA_AKUN : '');
 	if (k.length < 2) return 'Nama akun/email/username belum jelas; tanyakan dulu ke pengirim.';
@@ -463,7 +489,7 @@ const catatPermintaan = async ({ sistem, kata, nomor, jid, namaWa }) => {
 		[String(nomor || '')],
 	);
 	if (n >= MAKS_PERMINTAAN_HARIAN) return 'Permintaan dari nomor ini sudah banyak hari ini; sampaikan admin akan memprosesnya, jangan catat lagi.';
-	if (sistem === 'dpmd') {
+	if (sistem === 'dpmd' && PROGRAM_DPMD[program].operatorDesa) {
 		const desaId = await desaPengelola(k, nomor);
 		if (desaId) {
 			const kontak = await kontakDesa(desaId);
@@ -471,8 +497,8 @@ const catatPermintaan = async ({ sistem, kata, nomor, jid, namaWa }) => {
 		}
 	}
 	const [baru] = await kueri(
-		'INSERT INTO wa_ai_permintaan (sistem, kata, nomor, jid, nama_wa) VALUES (?, ?, ?, ?, ?) RETURNING id',
-		[sistem, k, String(nomor || ''), jid, namaWa ? String(namaWa).slice(0, 100) : null],
+		'INSERT INTO wa_ai_permintaan (sistem, kata, nomor, jid, nama_wa, program) VALUES (?, ?, ?, ?, ?, ?) RETURNING id',
+		[sistem, k, String(nomor || ''), jid, namaWa ? String(namaWa).slice(0, 100) : null, sistem === 'dpmd' ? program : null],
 	);
 	beritahuPengelola(sistem, nomor).catch((e) => logger.warn(`WA AI: push permintaan gagal: ${e.message}`));
 	return `Permintaan #${baru.id} tercatat. Sandi BELUM berubah: admin akan memeriksa dulu, lalu sandi baru dikirim lewat chat ini. Sampaikan itu ke pengirim; jangan menyebut atau mengarang sandi.`;
@@ -613,5 +639,5 @@ const tolak = async (id, pengelola, wa) => {
 
 module.exports = {
 	akunDpmd, pelakuGema, tanyaDpmd, wilayahAkun, tanyaWilayah, cocokCepat, siapCepat, teksChat, jawabCepat, panduanAplikasi, uraiAlur, _aturAlur, PANDUAN_KOSONG, catatTakTerjawab, daftarTakTerjawab, selesaiTakTerjawab, astaSiap, tanyaAsta, normWil, _resetAsta, forbasiSiap, tanyaForbasi, kontakAdminDesa,
-	catatPermintaan, daftarPermintaan, jumlahMenunggu, kandidat, setujui, tolak, pushPengelola,
+	catatPermintaan, daftarPermintaan, jumlahMenunggu, kandidat, setujui, tolak, pushPengelola, PROGRAM_DPMD,
 };

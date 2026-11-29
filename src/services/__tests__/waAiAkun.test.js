@@ -52,7 +52,7 @@ test('akunDpmd: nomor ganda = tidak dikenali', async () => {
 });
 
 test('catatPermintaan: hanya mencatat, tidak mengubah sandi; push ke pengelola saja', async () => {
-	const teks = await akun.catatPermintaan({ sistem: 'dpmd', kata: 'budi', nomor: '628111', jid: '628111@c.us' });
+	const teks = await akun.catatPermintaan({ sistem: 'dpmd', kata: 'budi', program: 'kecamatan', nomor: '628111', jid: '628111@c.us' });
 	expect(teks).toMatch(/BELUM berubah/);
 	expect(kueri.mock.calls.some(([sql]) => sql.startsWith('INSERT INTO wa_ai_permintaan'))).toBe(true);
 	expect(prisma.users.update).not.toHaveBeenCalled();
@@ -65,7 +65,7 @@ test('catatPermintaan: sistem/akun kurang, batas harian, FORBASI belum diatur', 
 	expect(await akun.catatPermintaan({ sistem: 'forbasi', kata: ' ', nomor: '1' })).toMatch(/belum jelas/);
 	expect(await akun.catatPermintaan({ sistem: 'forbasi', kata: 'budi', nomor: '1' })).toMatch(/belum bisa/);
 	kueri.mockResolvedValueOnce([{ n: 3 }]);
-	expect(await akun.catatPermintaan({ sistem: 'dpmd', kata: 'budi', nomor: '1' })).toMatch(/sudah banyak/);
+	expect(await akun.catatPermintaan({ sistem: 'dpmd', kata: 'budi', program: 'kecamatan', nomor: '1' })).toMatch(/sudah banyak/);
 	expect(kueri.mock.calls.some(([sql]) => sql.startsWith('INSERT'))).toBe(false);
 });
 
@@ -128,19 +128,24 @@ test('tolak: status ditolak dan pemberitahuan sopan ke peminta', async () => {
 
 const desaTiruan = (sql, p) => {
 	if (sql.includes('FROM desas d LEFT JOIN kecamatans k ON k.id = d.kecamatan_id WHERE d.id')) return [{ nama: 'Cibinong', kecamatan: 'Cibinong' }];
-	if (sql.includes("role = 'desa' AND is_active = TRUE AND desa_id")) return [{ name: 'Admin Cibinong', no_hp: '0812-3456-7890' }];
+	if (sql.includes("role = 'admin_desa' AND is_active = TRUE AND desa_id")) return [{ name: 'Admin Cibinong', no_hp: '0812-3456-7890' }];
 	return null;
 };
 
-test('reset sandi perangkat desa: TIDAK dicatat, diarahkan ke nama & WhatsApp admin desanya', async () => {
+test('reset sandi DPMD tanpa program: belum jelas, tidak ada INSERT', async () => {
+	expect(await akun.catatPermintaan({ sistem: 'dpmd', kata: 'budi', nomor: '628111', jid: 'j' })).toMatch(/Program akunnya belum jelas/);
+	expect(kueri.mock.calls.some(([sql]) => sql.startsWith('INSERT'))).toBe(false);
+});
+
+test('reset sandi operator desa (role desa, program bankeu): TIDAK dicatat, diarahkan ke nama & WhatsApp Admin Desa', async () => {
 	kueri.mockImplementation(async (sql, p) => {
 		const d = desaTiruan(sql, p);
 		if (d) return d;
 		if (sql.includes('COUNT(*)')) return [{ n: 0 }];
-		if (sql.includes('aparatur_desa_id IN')) return [{ role: 'perangkat_desa', desa_id: 3 }];
+		if (sql.includes('aparatur_desa_id IN')) return [{ role: 'desa', desa_id: 3 }];
 		return [];
 	});
-	const t = await akun.catatPermintaan({ sistem: 'dpmd', kata: '3201xxxx', nomor: '628111', jid: 'j' });
+	const t = await akun.catatPermintaan({ sistem: 'dpmd', kata: '3201xxxx', program: 'bankeu', nomor: '628111', jid: 'j' });
 	expect(t).toMatch(/TIDAK dicatat/);
 	expect(t).toContain('Admin Cibinong (WhatsApp +6281234567890)');
 	expect(t).toContain('Desa Cibinong, Kecamatan Cibinong');
@@ -148,45 +153,64 @@ test('reset sandi perangkat desa: TIDAK dicatat, diarahkan ke nama & WhatsApp ad
 });
 
 test('reset sandi DPMD tanpa nama akun tetap dicatat; kandidat dicari juga dari nomor', async () => {
-	expect(await akun.catatPermintaan({ sistem: 'dpmd', kata: '', nomor: '628111', jid: 'j' })).toMatch(/#7 tercatat/);
+	expect(await akun.catatPermintaan({ sistem: 'dpmd', kata: '', program: 'kecamatan', nomor: '628111', jid: 'j' })).toMatch(/#7 tercatat/);
 	const ins = kueri.mock.calls.find(([sql]) => sql.startsWith('INSERT'));
 	expect(ins[1][1]).toBe('(tidak disebut)');
 	kueri.mockImplementation(async (sql) => (sql.includes('FROM wa_ai_permintaan') ? [{ ...PERMINTAAN, kata: '(tidak disebut)' }] : [{ id: 5, name: 'Budi', email: 'b@x', role: 'desa', cocok: true }]));
 	const k = await akun.kandidat(1);
 	expect(k).toEqual([expect.objectContaining({ id: '5', cocok_nomor: true })]);
 	const sqlKandidat = kueri.mock.calls.find(([sql]) => sql.includes('ILIKE'));
-	expect(sqlKandidat[0]).toMatch(/email ILIKE \? OR .* = \?\)/);
+	expect(sqlKandidat[0]).toMatch(/email ILIKE \? OR [\s\S]* = \?\)/);
 });
 
-test('reset sandi admin desa sendiri (role desa) tetap dicatat untuk pengelola', async () => {
+test('reset sandi Admin Desa sendiri (program admin_desa) dicatat untuk pengelola, memuat program', async () => {
 	kueri.mockImplementation(async (sql) => {
 		if (sql.includes('COUNT(*)')) return [{ n: 0 }];
-		if (sql.includes('aparatur_desa_id IN')) return [{ role: 'desa', desa_id: 3 }];
+		if (sql.includes('aparatur_desa_id IN')) return [{ role: 'admin_desa', desa_id: 3 }];
 		if (sql.startsWith('INSERT')) return [{ id: 8 }];
 		return [];
 	});
-	expect(await akun.catatPermintaan({ sistem: 'dpmd', kata: 'admin cibinong', nomor: '628111', jid: 'j' })).toMatch(/#8 tercatat/);
+	expect(await akun.catatPermintaan({ sistem: 'dpmd', kata: 'admin cibinong', program: 'admin_desa', nomor: '628111', jid: 'j' })).toMatch(/#8 tercatat/);
+	const ins = kueri.mock.calls.find(([sql]) => sql.startsWith('INSERT'));
+	expect(ins[1]).toContain('admin_desa');
+});
+
+test('reset sandi presensi perangkat desa (role perangkat_desa) dicatat, tidak dialihkan', async () => {
+	kueri.mockImplementation(async (sql) => {
+		if (sql.includes('COUNT(*)')) return [{ n: 0 }];
+		if (sql.includes('aparatur_desa_id IN')) return [{ role: 'perangkat_desa', desa_id: 3 }];
+		if (sql.startsWith('INSERT')) return [{ id: 10 }];
+		return [];
+	});
+	expect(await akun.catatPermintaan({ sistem: 'dpmd', kata: '3201xxxx', program: 'presensi', nomor: '628111', jid: 'j' })).toMatch(/#10 tercatat/);
+});
+
+test('daftarPermintaan: program_label dari kode program', async () => {
+	kueri.mockImplementation(async () => [{ ...PERMINTAAN, program: 'bumdes' }, { ...PERMINTAAN, program: null }]);
+	const d = await akun.daftarPermintaan();
+	expect(d[0].program_label).toBe('BUMDes');
+	expect(d[1].program_label).toBeNull();
 });
 
 test('reset sandi: kata cocok ke akun dari dua desa berbeda → tidak ditebak, tetap dicatat', async () => {
 	kueri.mockImplementation(async (sql) => {
 		if (sql.includes('COUNT(*)')) return [{ n: 0 }];
-		if (sql.includes('aparatur_desa_id IN')) return [{ role: 'perangkat_desa', desa_id: 3 }, { role: 'perangkat_desa', desa_id: 4 }];
+		if (sql.includes('aparatur_desa_id IN')) return [{ role: 'desa', desa_id: 3 }, { role: 'desa', desa_id: 4 }];
 		if (sql.startsWith('INSERT')) return [{ id: 9 }];
 		return [];
 	});
-	expect(await akun.catatPermintaan({ sistem: 'dpmd', kata: 'budi', nomor: '628111', jid: 'j' })).toMatch(/#9 tercatat/);
+	expect(await akun.catatPermintaan({ sistem: 'dpmd', kata: 'budi', program: 'bankeu', nomor: '628111', jid: 'j' })).toMatch(/#9 tercatat/);
 });
 
-test('reset sandi: kata tak ditemukan, nomor pengirim milik perangkat desa → arahkan ke admin desanya', async () => {
+test('reset sandi: kata tak ditemukan, nomor pengirim milik operator desa → arahkan ke Admin Desa', async () => {
 	kueri.mockImplementation(async (sql, p) => {
 		const d = desaTiruan(sql, p);
 		if (d) return d;
 		if (sql.includes('COUNT(*)')) return [{ n: 0 }];
-		if (sql.includes('LIMIT 2') && sql.includes('regexp_replace')) return [{ id: 5, role: 'perangkat_desa', desa_id: 3 }];
+		if (sql.includes('LIMIT 2') && sql.includes('regexp_replace')) return [{ id: 5, role: 'desa', desa_id: 3 }];
 		return [];
 	});
-	expect(await akun.catatPermintaan({ sistem: 'dpmd', kata: 'saya sendiri', nomor: '628111', jid: 'j' })).toMatch(/TIDAK dicatat[\s\S]*Admin Cibinong/);
+	expect(await akun.catatPermintaan({ sistem: 'dpmd', kata: 'saya sendiri', program: 'bankeu', nomor: '628111', jid: 'j' })).toMatch(/TIDAK dicatat[\s\S]*Admin Cibinong/);
 });
 
 test('kontakAdminDesa: desa ganda minta kecamatan; desa tunggal beri nama & WA; tanpa nomor → kantor desa', async () => {
@@ -202,10 +226,10 @@ test('kontakAdminDesa: desa ganda minta kecamatan; desa tunggal beri nama & WA; 
 	kueri.mockImplementation(async (sql) => {
 		if (sql.includes('WHERE d.nama ILIKE')) return [{ id: 3, nama: 'Cibinong', kecamatan: 'Cibinong' }];
 		if (sql.includes('WHERE d.id')) return [{ nama: 'Cibinong', kecamatan: 'Cibinong' }];
-		if (sql.includes("role = 'desa'")) return [{ name: 'Admin', no_hp: null }];
+		if (sql.includes("role = 'admin_desa'")) return [{ name: 'Admin', no_hp: null }];
 		return [];
 	});
-	expect(await akun.kontakAdminDesa({ desa: 'cibinong' })).toMatch(/belum punya nomor WhatsApp admin desa/);
+	expect(await akun.kontakAdminDesa({ desa: 'cibinong' })).toMatch(/belum punya nomor WhatsApp Admin Desa/);
 	expect(await akun.kontakAdminDesa({ desa: 'x' })).toMatch(/belum jelas/);
 });
 
@@ -354,7 +378,9 @@ describe('tanyaAsta (ASTA DESA)', () => {
 	test('pegawai DPMD: desa kembar ditanya balik, desa+kecamatan dirinci, kecamatan & kabupaten direkap', async () => {
 		expect(await akun.tanyaAsta({ desa: 'Sukamaju I' }, {})).toMatch(/Ada beberapa Desa .*Kecamatan CIBINONG.*Kecamatan Jonggol/);
 		const d = await akun.tanyaAsta({ desa: 'sukamaju 1', kecamatan: 'cibinong' }, {});
-		expect(d).toContain('Desa Ds. Sukamaju 1, Kecamatan CIBINONG: 120 keluarga, 400 jiwa; 10 keluarga didata 7 hari terakhir; pendataan terakhir 2026-11-28; status data: pending_desa 20, terverifikasi 100');
+		expect(akun.normWil('Ds. Pamagarsari')).toBe(akun.normWil('Pamegarsari')); // ejaan ASTA ≠ DPMD
+		expect(akun.normWil('Ds. Cibadak')).not.toBe(akun.normWil('Cibodas'));
+		expect(d).toContain('Desa Sukamaju 1, Kecamatan CIBINONG: 120 keluarga, 400 jiwa; 10 keluarga didata 7 hari terakhir; pendataan terakhir 2026-11-28; status data: pending_desa 20, terverifikasi 100');
 		const k = await akun.tanyaAsta({ kecamatan: 'Cibinong' }, {});
 		expect(k).toContain('Kecamatan CIBINONG (2 desa): 420 keluarga, 1.400 jiwa');
 		expect(k.indexOf('Pakansari')).toBeLessThan(k.indexOf('Sukamaju')); // urut keluarga terbanyak
