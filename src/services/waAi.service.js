@@ -135,9 +135,11 @@ const riwayatWaha = async (s) => {
 	return berhasil ? [...semua.values()].sort((a, b) => a.timestamp - b.timestamp) : null;
 };
 
-// shortcut: kiriman bot dikenali dari teks+waktu di memori; setelah restart pm2 balasan bot lama terbaca
-// sebagai pesan pemilik sehingga AI memilih diam (aman-gagal). Simpan id kiriman di tabel bila mengganggu.
+// Riwayat GOWS menandai kiriman lewat API dengan source='api' dan ketikan HP dengan 'app' (dicek di
+// server 29 Nov: 10 api vs 188 app) — tahan restart. Teks+waktu di memori hanya cadangan bila source kosong.
 const dariBot = (s, m) => {
+	if (m.source === 'api') return true;
+	if (m.source === 'app') return false;
 	const teks = String(m.body || '').trim();
 	return s.kiriman.some((k) => k.teks === teks && Math.abs(k.waktu - mdtk(m.timestamp)) < 10 * 60000);
 };

@@ -442,3 +442,26 @@ test('jejak diam_ai mencatat sumber konteks', async () => {
 	await maju(11);
 	expect(waAi.jejakTerbaru()[0]).toMatchObject({ jenis: 'diam_ai', alasan: 'riwayat WAHA tidak tersedia, konteks memori' });
 });
+
+test('setelah restart: kiriman bot (source=api) di riwayat WAHA tidak dianggap pemilik', async () => {
+	riwayat = [
+		{ id: 'a', fromMe: false, source: 'app', body: 'halo', timestamp: detik(20) },
+		{ id: 'b', fromMe: true, source: 'api', body: 'Halo, ada yang bisa dibantu?', timestamp: detik(19) },
+		{ id: 'c', fromMe: false, source: 'app', body: 'mau tanya', timestamp: detik(0) },
+	];
+	await waAi.terima(masuk('1@c.us', 'mau tanya'));
+	await maju(11);
+	expect(kirim()).toHaveLength(1);
+	expect(llmPesan().map((m) => m.role)).toEqual(['user', 'assistant', 'user']);
+});
+
+test('ketikan pemilik (source=app) yang kebetulan sama dengan teks bot tetap dianggap pemilik', async () => {
+	riwayat = [{ id: 'a', fromMe: false, body: 'halo', timestamp: detik(0) }];
+	await waAi.terima(masuk('1@c.us', 'halo'));
+	await maju(11);
+	expect(kirim()).toHaveLength(1);
+	riwayat = [...riwayat, { id: 'b', fromMe: true, source: 'app', body: 'Jawaban AI', timestamp: detik(0) }];
+	await waAi.terima(masuk('1@c.us', 'lagi'));
+	await maju(2);
+	expect(kirim()).toHaveLength(1);
+});
