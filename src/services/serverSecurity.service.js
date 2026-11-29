@@ -54,6 +54,8 @@ const ipPrivat = (ip) => {
   if (!i) return true;
   if (i === '::1' || i.startsWith('127.')) return true;
   if (/^10\./.test(i) || /^192\.168\./.test(i) || /^172\.(1[6-9]|2\d|3[01])\./.test(i)) return true;
+  // LAN server DPMD memakai 172.168.x.x (bukan RFC1918): CT & server lama di sana adalah internal.
+  if (/^172\.168\./.test(i)) return true;
   if (/^f[cd][0-9a-f]{2}:/i.test(i) || /^fe80:/i.test(i)) return true;
   return false;
 };

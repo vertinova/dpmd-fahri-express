@@ -32,6 +32,7 @@ const privat = (ip) => {
   if (!ip) return true;
   if (ip === '::1' || ip.startsWith('127.') || ip === 'unknown') return true;
   if (/^10\./.test(ip) || /^192\.168\./.test(ip) || /^172\.(1[6-9]|2\d|3[01])\./.test(ip)) return true;
+  if (/^172\.168\./.test(ip)) return true; // LAN server DPMD (bukan RFC1918), jangan di-lookup ke ip-api
   if (/^169\.254\./.test(ip) || /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(ip)) return true;
   if (/^f[cd][0-9a-f]{2}:/i.test(ip) || /^fe80:/i.test(ip)) return true;
   return false;
