@@ -74,7 +74,7 @@ test('bukan kontak: dibalas dengan urutan anti-blokir', async () => {
 	const body = JSON.parse(kirim()[0][1].body);
 	expect(body.chatId).toBe('1@c.us');
 	expect(body.text).toContain('Jawaban AI');
-	expect(body.text).toContain('Pesan otomatis dari asisten AI DPMD');
+	expect(body.text).toBe('Jawaban AI');
 });
 
 test('kontak tersimpan: tidak dibalas', async () => {
