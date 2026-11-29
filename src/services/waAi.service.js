@@ -1,37 +1,98 @@
 /**
- * Balasan otomatis WhatsApp kantor DPMD (lewat WAHA) oleh LLM lokal Gema.
+ * Balasan otomatis WhatsApp pribadi (lewat WAHA) oleh LLM lokal Gema.
  *
- * Hanya membalas bila pemilik belum membalas dalam N menit. Mode, sasaran, daftar
- * pengecualian, dan persona diambil dari database (waAiPengaturan.service).
+ * Hanya membalas bila pemilik belum membalas dalam N menit. Mode, sasaran, aturan
+ * per nomor, jadwal, dan persona diambil dari database (waAiPengaturan.service).
+ * Riwayat chat di WAHA adalah acuan utama (balasan pemilik, konteks LLM); state per
+ * chat (masa diam, antrean, jadwal balasan, riwayat cadangan) dan jejak disimpan di
+ * tabel wa_ai_chat & wa_ai_jejak agar tidak hilang saat backend restart.
  * Serba aman-gagal: ragu = diam.
  *
  * Env WAHA_* dan GEMA_LLM_* dibaca saat dipanggil agar tes bisa mengubahnya.
  */
 
 const logger = require('../utils/logger');
+const prisma = require('../config/prisma');
+const { kueri, jalankan } = require('../config/sqlMentah');
+const alerts = require('./serverAlerts.service');
 const { ambilPengaturan, ATURAN_TETAP } = require('./waAiPengaturan.service');
+const akunWa = require('./waAiAkun.service');
 
-const MAKS_RIWAYAT = 10;
+const MAKS_RIWAYAT = 12;
 const MAKS_ANTRE = 10;
 const MAKS_PANJANG_PESAN = 1000;
 const MAKS_JEJAK = 200;
-const JAM = 3600 * 1000;
+const MENIT = 60000;
+const JAM = 60 * MENIT;
 const AMBIL_WAHA = 30;
+const SIMPAN_HARI = 30;
+const KUNCI_PAKSA = 'wa_ai_paksa';
+const KUNCI_ALERT = 'wa_ai:sesi';
 
 // State per percakapan, kuncinya nomor HP ("628…@c.us") agar pesan yang datang sebagai @lid dan
 // balasan pemilik yang tercatat sebagai @c.us (atau sebaliknya) jatuh ke percakapan yang sama.
-// Riwayat & masa diam utama dibaca ulang dari WAHA, jadi restart pm2 tidak lagi membuat AI menyela.
+// Map ini hanya cache di atas tabel wa_ai_chat; boleh dibuang kapan saja.
 const chat = new Map();
+const memuat = new Map();
 // lid → nomor HP; pemetaannya tetap, jadi di-cache tanpa kedaluwarsa (gagal tidak di-cache).
 const petaLid = new Map();
 
-const ambil = (kunci) => {
-	let s = chat.get(kunci);
-	if (!s) {
-		s = { antre: [], timer: null, diamSampai: 0, riwayat: [], balasan: [], kiriman: [], jid: new Set(), chatId: null, kontak: null, terakhir: Date.now() };
-		chat.set(kunci, s);
+const muat = async (kunci) => {
+	const [b] = await kueri('SELECT diam_sampai, jadwal_balas, antre, riwayat, balasan, meta FROM wa_ai_chat WHERE chat_id = ?', [kunci]);
+	const meta = b?.meta && typeof b.meta === 'object' ? b.meta : {};
+	return {
+		diamSampai: Number(b?.diam_sampai) || 0,
+		jadwal: b?.jadwal_balas == null ? null : Number(b.jadwal_balas),
+		antre: Array.isArray(b?.antre) ? b.antre : [],
+		riwayat: Array.isArray(b?.riwayat) ? b.riwayat : [],
+		balasan: Array.isArray(b?.balasan) ? b.balasan : [],
+		alihTerakhir: Number(meta.alihTerakhir) || 0,
+		chatId: meta.chatId || null, // jid tujuan balasan (tempat pesan terakhir datang)
+		aksi: meta.aksi || null,
+		nomor: meta.nomor || null,
+		jid: new Set(Array.isArray(meta.jid) ? meta.jid : []),
+		kiriman: [],
+		timer: null,
+		sibuk: false,
+		slot: false,
+		kontak: null,
+		tulis: null,
+		terakhir: Date.now(),
+	};
+};
+
+// DB gagal = lempar: pesan tidak diproses (ragu = diam).
+const ambil = async (kunci) => {
+	if (chat.has(kunci)) return chat.get(kunci);
+	if (!memuat.has(kunci)) {
+		memuat.set(kunci, muat(kunci).then((s) => {
+			chat.set(kunci, s);
+			return s;
+		}).finally(() => memuat.delete(kunci)));
 	}
-	return s;
+	return memuat.get(kunci);
+};
+
+// Tulisan per chat diantrekan dan memotret state saat dijalankan, jadi tulisan terakhir selalu state terbaru.
+const simpan = (kunci, s) => {
+	s.tulis = (s.tulis || Promise.resolve()).then(() => jalankan(
+		`INSERT INTO wa_ai_chat (chat_id, diam_sampai, jadwal_balas, antre, riwayat, balasan, meta, diperbarui)
+		 VALUES (?, ?, ?, CAST(? AS JSONB), CAST(? AS JSONB), CAST(? AS JSONB), CAST(? AS JSONB), NOW())
+		 ON CONFLICT (chat_id) DO UPDATE SET diam_sampai = EXCLUDED.diam_sampai, jadwal_balas = EXCLUDED.jadwal_balas,
+		   antre = EXCLUDED.antre, riwayat = EXCLUDED.riwayat, balasan = EXCLUDED.balasan, meta = EXCLUDED.meta, diperbarui = NOW()`,
+		[kunci, s.diamSampai, s.jadwal, JSON.stringify(s.antre), JSON.stringify(s.riwayat), JSON.stringify(s.balasan),
+			JSON.stringify({ alihTerakhir: s.alihTerakhir, chatId: s.chatId, aksi: s.aksi, nomor: s.nomor, jid: [...s.jid] })],
+	)).catch((e) => logger.warn(`WA AI: gagal menyimpan state ${kunci}: ${e.message}`));
+	return s.tulis;
+};
+
+// Riwayat cadangan (bila riwayat WAHA tak terbaca): peran berselang-seling, diawali user.
+const tambahRiwayat = (s, role, teks) => {
+	const akhir = s.riwayat[s.riwayat.length - 1];
+	if (akhir?.role === role) akhir.content = `${akhir.content}\n${teks}`.slice(-2 * MAKS_PANJANG_PESAN);
+	else s.riwayat.push({ role, content: teks });
+	s.riwayat = s.riwayat.slice(-MAKS_RIWAYAT);
+	while (s.riwayat.length && s.riwayat[0].role !== 'user') s.riwayat.shift();
 };
 
 const session = () => process.env.WAHA_SESSION || 'default';
@@ -52,22 +113,93 @@ const wahaGet = async (path) => {
 	return r.json();
 };
 
-// Jejak aktivitas terakhir di memori (hilang saat restart), untuk halaman pengelola.
-const jejak = [];
-
-const catat = (jenis, chatId, { nama, teks, alasan } = {}) => {
-	jejak.push({
-		waktu: new Date().toISOString(),
-		jenis,
-		chatId,
-		nama: nama || null,
-		teks: teks ? String(teks).slice(0, 200) : null,
-		alasan: alasan || null,
-	});
-	if (jejak.length > MAKS_JEJAK) jejak.shift();
+const kirimTeks = async (chatId, text) => {
+	const r = await waha('/api/sendText', { session: session(), chatId, text });
+	if (!r.ok) throw new Error(`sendText HTTP ${r.status}`);
 };
 
-const jejakTerbaru = () => [...jejak].reverse();
+// Jejak aktivitas untuk halaman pengelola. Gagal simpan cukup dicatat di log.
+const catat = (jenis, chatId, { nama, teks, alasan } = {}) => jalankan(
+	'INSERT INTO wa_ai_jejak (waktu, jenis, chat_id, nama, teks, alasan) VALUES (?, ?, ?, ?, ?, ?)',
+	[new Date(), jenis, chatId || null, nama || null, teks ? String(teks).slice(0, 200) : null, alasan || null],
+).catch((e) => logger.warn(`WA AI: gagal mencatat jejak ${jenis}: ${e.message}`));
+
+const jejakTerbaru = async () => (await kueri(
+	`SELECT waktu, jenis, chat_id AS "chatId", nama, teks, alasan FROM wa_ai_jejak ORDER BY waktu DESC, id DESC LIMIT ${MAKS_JEJAK}`,
+)).map((b) => ({ ...b, waktu: new Date(b.waktu).toISOString() }));
+
+const balasan24Jam = async () => Number((await kueri(
+	"SELECT COUNT(*)::int AS n FROM wa_ai_jejak WHERE jenis IN ('dibalas', 'dialihkan') AND waktu > NOW() - INTERVAL '24 hours'",
+))[0]?.n) || 0;
+
+// --- Perintah "AI on/off" dari chat ke nomor sendiri ---
+
+let paksa; // undefined = belum dimuat; null = tidak ada; { status: 'on'|'off', sampai: ms|null }
+
+const ambilPaksa = async () => {
+	if (paksa === undefined) {
+		const b = await prisma.app_settings.findUnique({ where: { setting_key: KUNCI_PAKSA } });
+		paksa = b ? JSON.parse(b.setting_value) : null;
+	}
+	if (paksa?.sampai && paksa.sampai <= Date.now()) paksa = null;
+	return paksa;
+};
+
+// status 'on' tanpa durasi = kembali ke jadwal biasa.
+const aturPaksa = async (status, durasiMs) => {
+	const nilai = status === 'on' && !durasiMs ? null : { status, sampai: durasiMs ? Date.now() + durasiMs : null };
+	const teks = JSON.stringify(nilai);
+	await prisma.app_settings.upsert({
+		where: { setting_key: KUNCI_PAKSA },
+		update: { setting_value: teks, updated_at: new Date() },
+		create: { setting_key: KUNCI_PAKSA, setting_value: teks, description: 'Perintah AI on/off WhatsApp AI', updated_at: new Date() },
+	});
+	paksa = nilai;
+	return nilai;
+};
+
+const jamWib = (ms) => new Date(ms).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta', weekday: 'short', hour: '2-digit', minute: '2-digit' });
+
+const ringkasPaksa = (p) => {
+	if (!p) return 'AI aktif mengikuti pengaturan dan jadwal.';
+	const sampai = p.sampai ? `sampai ${jamWib(p.sampai)}` : 'sampai Anda kirim "AI on"';
+	return p.status === 'off' ? `AI dimatikan ${sampai}.` : `AI aktif ${sampai}, jam nonaktif diabaikan.`;
+};
+
+const POLA_PERINTAH = /^ai\s+(on|off)(?:\s+(\d{1,3})\s*(jam|menit))?$/i;
+
+const parsePerintah = (teks) => {
+	const m = POLA_PERINTAH.exec(String(teks || '').trim());
+	if (!m) return null;
+	return { status: m[1].toLowerCase(), durasi: m[2] ? Number(m[2]) * (m[3].toLowerCase() === 'jam' ? JAM : MENIT) : null };
+};
+
+// Hari ISO (1 = Senin … 7 = Minggu) dan menit sejak tengah malam, WIB (tanpa musim panas).
+const waktuWibAngka = (ms) => {
+	const d = new Date(ms + 7 * JAM);
+	return { hari: d.getUTCDay() || 7, menit: d.getUTCHours() * 60 + d.getUTCMinutes() };
+};
+
+const keMenit = (hhmm) => Number(hhmm.slice(0, 2)) * 60 + Number(hhmm.slice(3, 5));
+
+// Rentang boleh melewati tengah malam (mis. 22:00–06:00); hari mengacu ke tanggal saat ini.
+const dalamJamNonaktif = (j, ms) => {
+	if (!j) return false;
+	const { hari, menit } = waktuWibAngka(ms);
+	if (!j.hari.includes(hari)) return false;
+	const a = keMenit(j.mulai);
+	const b = keMenit(j.selesai);
+	return a < b ? menit >= a && menit < b : menit >= a || menit < b;
+};
+
+const alasanNonaktif = async (cfg, ms) => {
+	const p = await ambilPaksa();
+	if (p?.status === 'off') return 'dimatikan lewat perintah';
+	if (p?.status !== 'on' && dalamJamNonaktif(cfg.jam_nonaktif, ms)) return 'jam nonaktif';
+	return null;
+};
+
+// --- Kontak & riwayat WAHA ---
 
 // Nomor HP (digit) untuk chatId; @lid dipetakan lewat WAHA. null bila tidak bisa dipetakan.
 const keNomor = async (chatId) => {
@@ -116,7 +248,7 @@ const teksPesan = (m) => {
 const mdtk = (t) => (t > 1e12 ? t : t * 1000);
 
 // Pesan terakhir percakapan langsung dari WAHA (semua jid yang pernah terlihat), urut lama → baru.
-// null bila tidak satu pun bisa dibaca — pemanggil lalu memakai riwayat memori seperti dulu.
+// null bila tidak satu pun bisa dibaca — pemanggil lalu memakai riwayat cadangan.
 const riwayatWaha = async (s) => {
 	const semua = new Map();
 	let berhasil = false;
@@ -135,18 +267,17 @@ const riwayatWaha = async (s) => {
 	return berhasil ? [...semua.values()].sort((a, b) => a.timestamp - b.timestamp) : null;
 };
 
-// Riwayat GOWS menandai kiriman lewat API dengan source='api' dan ketikan HP dengan 'app' (dicek di
-// server 29 Nov: 10 api vs 188 app) — tahan restart. Teks+waktu di memori hanya cadangan bila source kosong.
+// Riwayat WAHA (GOWS 2026.10.1, dicek 29 Nov) menandai kiriman lewat API dengan source 'api',
+// pesan dari HP dengan 'app'. Pencocokan teks+waktu hanya cadangan.
 const dariBot = (s, m) => {
 	if (m.source === 'api') return true;
 	if (m.source === 'app') return false;
-	const teks = String(m.body || '').trim();
-	return s.kiriman.some((k) => k.teks === teks && Math.abs(k.waktu - mdtk(m.timestamp)) < 10 * 60000);
+	return s.kiriman.some((k) => k.teks === String(m.body || '').trim() && Math.abs(k.waktu - mdtk(m.timestamp)) < 10 * MENIT);
 };
 
 const pesanPemilik = (s, riwayat) => riwayat.filter((m) => m.fromMe && !dariBot(s, m));
 
-// true bila pemilik mengetik di chat ini dalam masa diam (sekaligus memperpanjang masa diam memori).
+// true bila pemilik mengetik di chat ini dalam masa diam (sekaligus memperpanjang masa diam).
 const pemilikBaru = (s, riwayat, cfg) => {
 	const pemilik = pesanPemilik(s, riwayat);
 	if (!pemilik.length) return false;
@@ -190,53 +321,143 @@ const keLLM = (riwayat, antre) => {
 	return potong;
 };
 
-const tanyaLLM = async (riwayat, persona) => {
+const MAKS_PUTARAN_ALAT = 3;
+
+/**
+ * Alat yang boleh dipakai model untuk satu pengirim. Data DPMD hanya bila nomor WA cocok
+ * dengan tepat satu akun DPMD yang boleh memakai Gema; data FORBASI diputuskan FORBASI sendiri
+ * (data pribadi hanya bila nomor terdaftar di akunnya). Reset sandi hanya DICATAT.
+ */
+const susunAlat = async (s, kontak) => {
+	const nomor = s.nomor || '';
+	const definisi = [];
+	const peta = {};
+	const catatan = [];
+	const tambah = (name, description, properties, required, fn) => {
+		definisi.push({ type: 'function', function: { name, description, parameters: { type: 'object', properties, required } } });
+		peta[name] = fn;
+	};
+
+	let pelaku = null;
+	try {
+		pelaku = akunWa.pelakuGema(await akunWa.akunDpmd(nomor));
+	} catch (e) {
+		logger.warn(`WA AI: gagal mencocokkan akun DPMD ${nomor}: ${e.message}`);
+	}
+	if (pelaku) {
+		catatan.push(`Pengirim terdaftar di sistem DPMD sebagai ${pelaku.name} (${pelaku.role}).`);
+		tambah('data_dpmd', 'Ambil data sistem informasi DPMD Kabupaten Bogor (desa, kecamatan, BUMDes, aparatur, bantuan keuangan, produk hukum, kelembagaan, pegawai) sesuai hak akses akun pengirim. Panggil hanya bila pertanyaannya butuh data.',
+			{ pertanyaan: { type: 'string', description: 'Pertanyaan data, kalimat lengkap' } }, ['pertanyaan'],
+			({ pertanyaan }) => akunWa.tanyaDpmd(pertanyaan, pelaku, nomor));
+	}
+	if (akunWa.forbasiSiap() && nomor) {
+		tambah('data_forbasi', 'Jawab pertanyaan seputar FORBASI (KTA, kejurda, kejurnas, lisensi, tiket helpdesk, cara memakai situs FORBASI). Status pribadi hanya muncul bila nomor pengirim terdaftar di akun FORBASI.',
+			{ pertanyaan: { type: 'string', description: 'Pertanyaan pengirim tentang FORBASI' } }, ['pertanyaan'],
+			({ pertanyaan }) => akunWa.tanyaForbasi(pertanyaan, nomor));
+	}
+	tambah('catat_permintaan_reset_sandi', 'Catat permintaan pengirim agar sandi akunnya disetel ulang. Panggil hanya bila pengirim jelas lupa sandi/minta reset DAN sudah menyebut sistemnya (dpmd atau forbasi) serta nama akun, email, atau username-nya. Sandi TIDAK langsung berubah; admin meninjau dulu.',
+		{ sistem: { type: 'string', enum: ['dpmd', 'forbasi'] }, akun: { type: 'string', description: 'Nama akun, email, atau username yang disebut pengirim' } }, ['sistem', 'akun'],
+		({ sistem, akun }) => akunWa.catatPermintaan({ sistem, kata: akun, nomor, jid: s.chatId, namaWa: kontak?.nama }));
+
+	catatan.push('Alat: pakai data_dpmd/data_forbasi untuk pertanyaan data dan sampaikan hasilnya ringkas dengan bahasa chat; jangan menambah angka atau status yang tidak ada di hasil alat. Bila alat gagal atau tidak tersedia, katakan nanti dicek dan dibalas langsung.');
+	catatan.push('Lupa sandi: tanyakan sistemnya (DPMD atau FORBASI) dan nama akun/email/username bila belum disebut, lalu panggil catat_permintaan_reset_sandi. Sampaikan admin akan memeriksa dan sandi baru dikirim lewat chat ini. Jangan pernah menyebut, menebak, atau mengarang sandi.');
+	return { definisi, peta, catatan: catatan.join('\n') };
+};
+
+// Nama & catatan alat ditaruh di ujung prompt sistem supaya awalan statis tetap terpakai cache llama-server.
+const tanyaLLM = async (riwayat, persona, kontak, alat = null) => {
 	const url = process.env.GEMA_LLM_URL;
 	if (!url) throw new Error('GEMA_LLM_URL belum diisi');
 	const headers = { 'Content-Type': 'application/json' };
 	if (process.env.GEMA_LLM_KEY) headers.Authorization = `Bearer ${process.env.GEMA_LLM_KEY}`;
-	const r = await fetch(`${url.replace(/\/$/, '')}/chat/completions`, {
-		method: 'POST',
-		headers,
-		body: JSON.stringify({
-			model: process.env.GEMA_LLM_MODEL || 'gemma-4-26b-a4b',
-			messages: [{ role: 'system', content: `${ATURAN_TETAP}
+	let sistem = `${ATURAN_TETAP}\n\n${persona}`;
+	if (kontak?.nama) {
+		sistem += `\n\nNama lawan bicara (${kontak.tersimpan ? 'di buku kontak pemilik' : 'nama profil WhatsApp-nya'}): ${kontak.nama.slice(0, 60)}. Sapa dengan namanya bila wajar, misalnya "Pak Budi"; abaikan bila itu bukan nama orang.`;
+	}
+	if (alat?.catatan) sistem += `\n\n${alat.catatan}`;
+	const pesan = [{ role: 'system', content: sistem }, ...riwayat];
 
-${persona}` }, ...riwayat],
-			temperature: 0.3,
-			max_tokens: 300,
-			stream: false,
-			chat_template_kwargs: { enable_thinking: false },
-		}),
-		signal: AbortSignal.timeout(90000),
-	});
-	if (!r.ok) throw new Error(`LLM HTTP ${r.status}`);
-	const json = await r.json();
-	const isi = json.choices?.[0]?.message?.content?.trim();
-	if (!isi) throw new Error('LLM mengembalikan jawaban kosong');
-	return isi;
+	for (let putaran = 0; putaran <= MAKS_PUTARAN_ALAT; putaran += 1) {
+		// Putaran terakhir tanpa alat: model wajib menjawab dengan teks.
+		const pakaiAlat = alat?.definisi?.length && putaran < MAKS_PUTARAN_ALAT;
+		const r = await fetch(`${url.replace(/\/$/, '')}/chat/completions`, {
+			method: 'POST',
+			headers,
+			body: JSON.stringify({
+				model: process.env.GEMA_LLM_MODEL || 'gemma-4-26b-a4b',
+				messages: pesan,
+				...(pakaiAlat ? { tools: alat.definisi } : {}),
+				temperature: 0.3,
+				max_tokens: 300,
+				stream: false,
+				chat_template_kwargs: { enable_thinking: false },
+			}),
+			signal: AbortSignal.timeout(90000),
+		});
+		if (!r.ok) throw new Error(`LLM HTTP ${r.status}`);
+		const json = await r.json();
+		const m = json.choices?.[0]?.message || {};
+		const panggilan = pakaiAlat && Array.isArray(m.tool_calls) ? m.tool_calls : [];
+		if (!panggilan.length) {
+			const isi = m.content?.trim();
+			if (!isi) throw new Error('LLM mengembalikan jawaban kosong');
+			return isi;
+		}
+		pesan.push({ role: 'assistant', content: m.content || null, tool_calls: panggilan });
+		for (const [i, c] of panggilan.entries()) {
+			let isi;
+			const fn = alat.peta[c.function?.name];
+			let args = null;
+			try { args = JSON.parse(c.function?.arguments || '{}'); } catch { /* argumen rusak */ }
+			if (!fn) isi = 'Alat tidak ada.';
+			else if (!args || typeof args !== 'object') isi = 'Argumen tidak valid.';
+			else {
+				try {
+					isi = String(await fn(args));
+				} catch (e) {
+					logger.warn(`WA AI: alat ${c.function.name} gagal: ${e.message}`);
+					isi = `Alat gagal: ${e.message}`;
+				}
+			}
+			pesan.push({ role: 'tool', tool_call_id: c.id || `call_${putaran}_${i}`, content: isi });
+		}
+	}
+	throw new Error('LLM belum menjawab setelah memakai alat');
 };
 
+// --- Alur balasan ---
+
+let berjalan = 0; // balasan yang sudah lolos batas harian tapi belum selesai
+
 const kirimBalasan = async (chatId, s) => {
-	if (!s.antre.length || Date.now() < s.diamSampai) return;
+	if (!s.antre.length || Date.now() < s.diamSampai) return simpan(chatId, s);
 	const cfg = await ambilPengaturan();
-	const nama = s.kontak?.nilai?.nama;
-
-	s.balasan = s.balasan.filter((t) => Date.now() - t < JAM);
-	if (s.balasan.length >= cfg.maks_per_jam) {
+	if (cfg.mode !== 'uji' && cfg.mode !== 'aktif') return;
+	const kontak = s.kontak?.nilai;
+	const nama = kontak?.nama;
+	const diam = async (alasan) => {
 		s.antre = [];
-		catat('diabaikan', chatId, { nama, alasan: 'batas balasan per jam' });
-		logger.warn(`WA AI: chat ${chatId} melewati batas ${cfg.maks_per_jam} balasan/jam, diabaikan`);
-		return;
-	}
-
-	// Sumber kebenaran: riwayat chat di WAHA. Menangkap balasan pemilik yang event webhook-nya
-	// terlewat atau datang dengan jid lain, dan memberi AI konteks percakapan yang utuh.
-	const dariWaha = await riwayatWaha(s);
-	const diam = (alasan) => {
-		s.antre = [];
+		await simpan(chatId, s);
 		catat('diabaikan', chatId, { nama, alasan });
 	};
+
+	const nonaktif = await alasanNonaktif(cfg, Date.now());
+	if (nonaktif) return diam(nonaktif);
+
+	s.balasan = s.balasan.filter((t) => Date.now() - t < JAM);
+	const batas = s.balasan.length >= cfg.maks_per_jam ? 'batas balasan per chat per jam'
+		: (await balasan24Jam()) + berjalan >= cfg.maks_per_hari ? 'batas balasan harian' : null;
+	if (batas) {
+		logger.warn(`WA AI: chat ${chatId} tidak dibalas (${batas})`);
+		return diam(batas);
+	}
+	// Dipesan tanpa await sejak cek di atas: chat serentak tidak bisa sama-sama lolos batas harian.
+	s.slot = true;
+	berjalan += 1;
+
+	// Acuan: riwayat chat di WAHA. Menangkap balasan pemilik yang event webhook-nya
+	// terlewat atau datang dengan jid lain, dan memberi AI konteks percakapan yang utuh.
+	const dariWaha = await riwayatWaha(s);
 	let aksi = s.aksi;
 	if (dariWaha) {
 		if (pemilikBaru(s, dariWaha, cfg)) return diam('pemilik baru membalas');
@@ -267,20 +488,18 @@ const kirimBalasan = async (chatId, s) => {
 	let jawaban = null;
 	let ket = null;
 	if (pakaiAi) {
-		// Templat chat Gemma menolak dua pesan user beruntun (sisa kiriman yang gagal/disela petugas): gabungkan.
-		const akhir = s.riwayat[s.riwayat.length - 1];
-		if (akhir?.role === 'user') akhir.content += `\n${antre}`;
-		else s.riwayat.push({ role: 'user', content: antre });
+		tambahRiwayat(s, 'user', antre);
+		await simpan(chatId, s);
 		const pesan = dariWaha ? keLLM(dariWaha, antre) : s.riwayat;
-		ket = dariWaha ? `konteks: ${pesan.length} giliran dari riwayat WAHA` : 'riwayat WAHA tidak tersedia, konteks memori';
+		ket = dariWaha ? `konteks: ${pesan.length} giliran dari riwayat WAHA` : 'riwayat WAHA tidak tersedia, konteks cadangan';
 
 		try {
-			jawaban = await tanyaLLM(pesan, cfg.persona);
+			jawaban = await tanyaLLM(pesan, cfg.persona, kontak, await susunAlat(s, kontak));
 		} catch (e) {
 			if (!cfg.balasan_cadangan && !alih) {
 				catat('gagal', chatId, { nama, alasan: e.message });
 				logger.warn(`WA AI: LLM gagal (${e.message}), tanpa balasan cadangan`);
-				return;
+				return simpan(chatId, s);
 			}
 			logger.warn(`WA AI: LLM gagal (${e.message}), memakai balasan cadangan`);
 			jawaban = cfg.balasan_cadangan || null;
@@ -291,13 +510,13 @@ const kirimBalasan = async (chatId, s) => {
 			jawaban = null;
 			if (!alih) {
 				catat('diam_ai', chatId, { nama, alasan: ket });
-				return;
+				return simpan(chatId, s);
 			}
 		}
 	}
-	const teks =[jawaban, alih].filter(Boolean).join('\n\n');
+	const teks = [jawaban, alih].filter(Boolean).join('\n\n');
 
-	// Petugas membalas selama LLM berpikir.
+	// Pemilik membalas selama LLM berpikir.
 	if (Date.now() < s.diamSampai) return;
 
 	const body = { session: session(), chatId: s.chatId };
@@ -306,47 +525,70 @@ const kirimBalasan = async (chatId, s) => {
 	}
 	await new Promise((r) => setTimeout(r, 3000 + Math.random() * 5000));
 	try { await waha('/api/stopTyping', body); } catch { /* abaikan */ }
-	if (Date.now() < s.diamSampai) return; // petugas membalas saat "mengetik"
+	if (Date.now() < s.diamSampai) return; // pemilik membalas saat "mengetik"
 	// Cek terakhir langsung ke WAHA: pemilik bisa membalas selama LLM berpikir tanpa webhook sampai.
 	const terkini = await riwayatWaha(s);
-	if (terkini && pemilikBaru(s, terkini, cfg)) {
-		catat('diabaikan', chatId, { nama, alasan: 'pemilik membalas saat AI menyiapkan jawaban' });
-		return;
-	}
-	const r = await waha('/api/sendText', { ...body, text: teks });
-	if (!r.ok) throw new Error(`sendText HTTP ${r.status}`);
+	if (terkini && pemilikBaru(s, terkini, cfg)) return diam('pemilik membalas saat AI menyiapkan jawaban');
+	await kirimTeks(s.chatId, teks);
 	s.kiriman = [...s.kiriman, { teks: teks.trim(), waktu: Date.now() }].slice(-20);
 	if (alih) s.alihTerakhir = Date.now();
 	s.balasan.push(Date.now());
 
-	if (!jawaban) return catat('dialihkan', chatId, { nama, teks });
-	catat('dibalas', chatId, { nama, teks, alasan: alih ? `${ket} + nomor baru` : ket });
-	s.riwayat.push({ role: 'assistant', content: teks });
-	s.riwayat = s.riwayat.slice(-MAKS_RIWAYAT);
-	if (s.riwayat[0]?.role !== 'user') s.riwayat.shift();
+	if (!jawaban) catat('dialihkan', chatId, { nama, teks });
+	else {
+		catat('dibalas', chatId, { nama, teks, alasan: alih ? `${ket} + nomor baru` : ket });
+		tambahRiwayat(s, 'assistant', teks);
+	}
+	await simpan(chatId, s);
 };
 
 const balas = async (chatId) => {
-	const s = ambil(chatId);
+	const s = await ambil(chatId);
+	clearTimeout(s.timer);
 	s.timer = null;
 	// LLM di CPU bisa >1 menit: jangan biarkan dua balasan berjalan bersamaan (dobel kirim, riwayat rusak).
-	if (s.sibuk) return jadwalkan(chatId, 1);
+	if (s.sibuk) return jadwalkan(chatId, s, 1);
 	s.sibuk = true;
 	try {
+		s.jadwal = null;
 		await kirimBalasan(chatId, s);
 	} finally {
 		s.sibuk = false;
+		if (s.slot) berjalan -= 1;
+		s.slot = false;
 	}
 };
 
-const jadwalkan = (chatId, menit) => {
-	const s = ambil(chatId);
+const pasangTimer = (chatId, s, ms) => {
 	clearTimeout(s.timer);
 	s.timer = setTimeout(() => balas(chatId).catch((e) => {
 		catat('gagal', chatId, { alasan: e.message });
 		logger.error(`WA AI: gagal membalas ${chatId}:`, e.message);
-	}), menit * 60000);
+	}), Math.max(0, ms));
 	s.timer.unref?.();
+};
+
+const jadwalkan = (chatId, s, menit) => {
+	s.jadwal = Date.now() + menit * MENIT;
+	pasangTimer(chatId, s, menit * MENIT);
+	return simpan(chatId, s);
+};
+
+// --- Sesi WAHA (diisi pemantau sesi) ---
+
+let saya = null; // me dari status sesi: { id: '628…@c.us', lid: '…@lid' }
+
+const nomorDari = (id) => String(id || '').split('@')[0];
+
+const keDiriSendiri = (p, nomor) => p.to === p.from
+	|| Boolean(saya && (nomor === nomorDari(saya.id) || [saya.id, saya.lid].filter(Boolean).includes(p.to)));
+
+const jalankanPerintah = async (jid, teks) => {
+	const cmd = parsePerintah(teks);
+	if (!cmd) return;
+	const nilai = await aturPaksa(cmd.status, cmd.durasi);
+	catat('perintah', jid, { teks, alasan: ringkasPaksa(nilai) });
+	await kirimTeks(jid, ringkasPaksa(nilai));
 };
 
 const terima = async (body) => {
@@ -358,7 +600,7 @@ const terima = async (body) => {
 
 	if (chat.size > 500) {
 		for (const [k, v] of chat) {
-			if (!v.timer && now - v.terakhir > 24 * JAM) chat.delete(k);
+			if (!v.timer && !v.sibuk && now - v.terakhir > 24 * JAM) chat.delete(k);
 		}
 	}
 
@@ -367,21 +609,28 @@ const terima = async (body) => {
 	if (p.fromMe && p.source === 'api') return; // balasan bot sendiri
 
 	const nomor = await keNomor(asal);
+	if (p.fromMe && keDiriSendiri(p, nomor)) return jalankanPerintah(asal, teksPesan(p));
+
 	const chatId = nomor ? `${nomor}@c.us` : asal;
-	const s = ambil(chatId);
+	const s = await ambil(chatId);
 	s.jid.add(asal);
+	s.terakhir = now;
+	const teks = teksPesan(p);
 
 	if (p.fromMe) {
-		// Pemilik mengetik dari HP: diam dulu.
+		// Pemilik mengetik dari HP: diam dulu. Pesan yang belum dijawab AI dianggap sudah dijawab pemilik.
 		s.diamSampai = now + cfg.diam_jam * JAM;
 		clearTimeout(s.timer);
 		s.timer = null;
+		s.jadwal = null;
+		if (s.antre.length) tambahRiwayat(s, 'user', s.antre.join('\n'));
 		s.antre = [];
+		// Hanya chat yang memang dilayani AI yang riwayatnya disimpan.
+		if (teks && s.riwayat.length) tambahRiwayat(s, 'assistant', teks);
+		await simpan(chatId, s);
 		catat('pemilik_membalas', chatId);
 		return;
 	}
-
-	if (now < s.diamSampai) return catat('diabaikan', chatId, { alasan: 'pemilik baru membalas' });
 
 	let info = null;
 	let t;
@@ -394,9 +643,14 @@ const terima = async (body) => {
 		t = tindakan(cfg, info.pn, info.tersimpan);
 	}
 	if (t.aksi === 'diam') return catat('diabaikan', chatId, { nama: info?.nama, alasan: t.alasan });
-
-	const teks = teksPesan(p);
 	if (!teks) return;
+
+	if (now < s.diamSampai) {
+		// Tetap masuk riwayat cadangan agar AI paham konteks saat masa diam usai.
+		tambahRiwayat(s, 'user', teks);
+		await simpan(chatId, s);
+		return catat('diabaikan', chatId, { nama: info?.nama, teks, alasan: 'pemilik baru membalas' });
+	}
 
 	// Hanya dipanggil saat orang itu mengirim chat; tidak ada kiriman massal ke daftar kontak.
 	s.aksi = t.aksi;
@@ -404,11 +658,10 @@ const terima = async (body) => {
 	s.chatId = asal; // balas ke jid tempat pesan terakhir datang
 	s.antre.push(teks);
 	if (s.antre.length > MAKS_ANTRE) s.antre.shift();
-	s.terakhir = now;
 	catat('masuk', chatId, { nama: info?.nama, teks });
 	// Percakapan yang sudah dijawab AI (30 menit terakhir) tidak perlu menunggu pemilik lagi.
-	const lanjut = s.balasan.some((t) => now - t < 30 * 60000);
-	jadwalkan(chatId, lanjut ? cfg.jeda_lanjut_menit : cfg.jeda_menit);
+	const lanjut = s.balasan.some((x) => now - x < 30 * MENIT);
+	await jadwalkan(chatId, s, lanjut ? cfg.jeda_lanjut_menit : cfg.jeda_menit);
 };
 
 // --- Untuk halaman pengelola ---
@@ -450,11 +703,80 @@ const ujiJawaban = async (pesan, persona) => {
 	return { jawaban, diam: /\[DIAM\]/i.test(jawaban) };
 };
 
+const ringkasan = async () => ({
+	paksa: await ambilPaksa(),
+	balasan_24jam: await balasan24Jam(),
+	permintaan_menunggu: await akunWa.jumlahMenunggu(),
+});
+
+// --- Latar: pemantau sesi, pemulihan jadwal setelah restart, pembersihan ---
+
+// Tiga sampel beruntun (±6 menit) sebelum peringatan, agar restart WAHA singkat tidak memicu push.
+const pantauSesi = async () => {
+	const cfg = await ambilPengaturan();
+	if ((cfg.mode !== 'uji' && cfg.mode !== 'aktif') || !process.env.WAHA_URL) return alerts.periksa(KUNCI_ALERT, false);
+	let st = null;
+	let galat = null;
+	try {
+		st = await statusWaha();
+		if (st.me?.id) saya = st.me;
+	} catch (e) {
+		galat = e.message;
+	}
+	alerts.periksa(KUNCI_ALERT, st?.status !== 'WORKING', {
+		level: 'critical',
+		kategori: 'aplikasi',
+		title: 'Sesi WhatsApp AI terputus',
+		message: galat ? `WAHA tidak bisa dihubungi (${galat}). AI tidak membalas chat.` : `Status sesi WAHA: ${st?.status || '?'}. AI tidak membalas chat.`,
+		dampak: 'Chat WhatsApp tidak dibalas AI sampai sesi tersambung lagi.',
+		mitigasi: 'Buka menu WhatsApp AI di sidebar superadmin, lalu restart sesi atau pindai ulang QR dari HP.',
+	});
+};
+
+// Balasan yang terjadwal sebelum restart dilanjutkan; yang sudah lewat >30 menit dibatalkan (pemilik mungkin sudah membalas).
+const pulihkanJadwal = async () => {
+	const baris = await kueri('SELECT chat_id FROM wa_ai_chat WHERE jadwal_balas IS NOT NULL');
+	for (const { chat_id: chatId } of baris) {
+		const s = await ambil(chatId);
+		if (!s.jadwal || s.timer) continue;
+		if (Date.now() - s.jadwal > 30 * MENIT) {
+			s.jadwal = null;
+			s.antre = [];
+			await simpan(chatId, s);
+			catat('diabaikan', chatId, { alasan: 'jadwal terlewat saat backend mati' });
+		} else {
+			pasangTimer(chatId, s, s.jadwal - Date.now());
+		}
+	}
+};
+
+const bersihkan = async () => {
+	await jalankan(`DELETE FROM wa_ai_chat WHERE diperbarui < NOW() - INTERVAL '${SIMPAN_HARI} days' AND jadwal_balas IS NULL`);
+	await jalankan(`DELETE FROM wa_ai_jejak WHERE waktu < NOW() - INTERVAL '${SIMPAN_HARI} days'`);
+};
+
+let mulai = false;
+const start = () => {
+	if (mulai) return;
+	mulai = true;
+	const aman = (nama, fn) => () => fn().catch((e) => logger.warn(`WA AI: ${nama} gagal: ${e.message}`));
+	setTimeout(aman('pemulihan jadwal', pulihkanJadwal), 15000).unref();
+	setTimeout(aman('pemantau sesi', pantauSesi), 30000).unref();
+	setInterval(aman('pemantau sesi', pantauSesi), 2 * MENIT).unref();
+	setInterval(aman('pembersihan', bersihkan), 6 * JAM).unref();
+};
+
 const _reset = () => {
 	for (const s of chat.values()) clearTimeout(s.timer);
 	chat.clear();
+	memuat.clear();
 	petaLid.clear();
-	jejak.length = 0;
+	paksa = undefined;
+	saya = null;
+	berjalan = 0;
 };
 
-module.exports = { terima, jejakTerbaru, statusWaha, qrWaha, restartWaha, daftarKontak, ujiJawaban, _reset };
+module.exports = {
+	terima, jejakTerbaru, statusWaha, qrWaha, restartWaha, daftarKontak, ujiJawaban, ringkasan, aturPaksa, ringkasPaksa,
+	start, pantauSesi, pulihkanJadwal, dalamJamNonaktif, parsePerintah, kirimTeks, catat, _reset,
+};

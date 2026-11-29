@@ -63,3 +63,13 @@ test('validasi pengalihan: normalisasi nomor & aturan, tolak tanpa nomor baru at
 	expect(() => p.validasi({ ...p.bawaan(), aturan: { '0812345678': 'x' } })).toThrow(/ai, alihkan, keduanya, atau diam/);
 	expect(() => p.validasi({ ...p.bawaan(), alih_nomor: '62895364547298', alih_pesan: 'tanpa placeholder' })).toThrow(/\{nomor\}/);
 });
+
+test('validasi jam_nonaktif dan maks_per_hari', () => {
+	const ok = p.validasi({ ...p.bawaan(), jam_nonaktif: { hari: [5, 1, 1], mulai: '07:30', selesai: '16:00' } });
+	expect(ok.jam_nonaktif).toEqual({ hari: [1, 5], mulai: '07:30', selesai: '16:00' });
+	expect(p.validasi(p.bawaan()).jam_nonaktif).toBeNull();
+	for (const salah of [{ hari: [], mulai: '07:30', selesai: '16:00' }, { hari: [8], mulai: '07:30', selesai: '16:00' }, { hari: [1], mulai: '7:30', selesai: '16:00' }, { hari: [1], mulai: '10:00', selesai: '10:00' }, 'pagi']) {
+		expect(() => p.validasi({ ...p.bawaan(), jam_nonaktif: salah })).toThrow(expect.objectContaining({ status: 400 }));
+	}
+	expect(() => p.validasi({ ...p.bawaan(), maks_per_hari: 0 })).toThrow(expect.objectContaining({ status: 400 }));
+});

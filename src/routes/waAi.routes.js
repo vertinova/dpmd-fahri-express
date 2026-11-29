@@ -11,6 +11,7 @@ const router = express.Router();
 const logger = require('../utils/logger');
 const waAi = require('../services/waAi.service');
 const pengaturan = require('../services/waAiPengaturan.service');
+const akunWa = require('../services/waAiAkun.service');
 const { auth, checkRole } = require('../middlewares/auth');
 
 // Hanya akun superadmin bernama di WA_AI_PENGELOLA (bawaan "borgxy"): isinya chat pribadi pemilik.
@@ -70,7 +71,33 @@ router.get('/status', kelola, bungkus(async () => {
 		webhook_token: Boolean(process.env.WA_AI_TOKEN),
 		llm: Boolean(process.env.GEMA_LLM_URL),
 		waha_url: Boolean(process.env.WAHA_URL),
+		// DB bermasalah jangan sampai menyembunyikan status sesi WAHA.
+		...(await waAi.ringkasan().catch(() => ({}))),
 	};
+}));
+
+// Permintaan reset sandi yang dicatat AI; sandi hanya berubah lewat "setujui" di sini.
+const idPermintaan = (req) => {
+	if (!/^\d{1,18}$/.test(String(req.params.id))) throw Object.assign(new Error('id tidak valid'), { status: 400 });
+	return req.params.id;
+};
+router.get('/permintaan', kelola, bungkus(() => akunWa.daftarPermintaan()));
+router.get('/permintaan/:id/kandidat', kelola, bungkus((req) => akunWa.kandidat(idPermintaan(req))));
+router.post('/permintaan/:id/setujui', kelola, bungkus(async (req) => {
+	const hasil = await akunWa.setujui(idPermintaan(req), req.body?.akun_id, req.user, waAi);
+	logger.info(`WA AI: permintaan reset sandi #${req.params.id} disetujui oleh ${req.user.name} (${hasil.status})`);
+	return hasil;
+}));
+router.post('/permintaan/:id/tolak', kelola, bungkus((req) => akunWa.tolak(idPermintaan(req), req.user, waAi)));
+
+// Sama dengan perintah "AI on/off [N jam|menit]" dari chat ke nomor sendiri.
+router.put('/paksa', kelola, bungkus(async (req) => {
+	const { status, menit } = req.body || {};
+	if (!['on', 'off'].includes(status)) throw Object.assign(new Error('status harus on atau off'), { status: 400 });
+	if (menit != null && (!Number.isInteger(menit) || menit < 1 || menit > 10080)) throw Object.assign(new Error('menit harus 1–10080'), { status: 400 });
+	const nilai = await waAi.aturPaksa(status, menit ? menit * 60000 : null);
+	logger.info(`WA AI: ${waAi.ringkasPaksa(nilai)} (oleh ${req.user.name})`);
+	return nilai;
 }));
 
 router.get('/qr', kelola, bungkus(() => waAi.qrWaha()));

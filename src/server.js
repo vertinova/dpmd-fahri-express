@@ -714,6 +714,7 @@ function startServer() {
       require('./services/serverNotify.service').start();
       require('./services/soc.service').start();
       require('./services/serverBackup.service').start();
+      require('./services/waAi.service').start();
       logger.info('🖥️  Server monitor aktif');
     } catch (err) {
       logger.error('🖥️  Server monitor gagal dijalankan —', err.message);

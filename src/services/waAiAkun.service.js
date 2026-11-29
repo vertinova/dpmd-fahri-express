@@ -1,0 +1,252 @@
+/**
+ * WhatsApp AI: mengenali akun pengirim (DPMD & FORBASI), menjawab pertanyaan data
+ * sesuai hak akun itu, dan permintaan reset sandi yang WAJIB disetujui pengelola.
+ *
+ * Aturan keras:
+ *   1. Model bahasa hanya bisa MENCATAT permintaan reset sandi. Yang mengubah sandi
+ *      adalah `setujui`, dipanggil dari halaman pengelola (rute ber-auth borgxy).
+ *   2. Data DPMD hanya lewat Gema dengan identitas akun yang nomor HP-nya sama persis
+ *      dengan nomor WA pengirim (tepat satu akun aktif), dan hanya untuk peran yang
+ *      memang boleh memakai Gema (PERAN_INTERNAL_DPMD). Selain itu: tanpa data.
+ *   3. Superadmin tidak pernah bisa disetel ulang dari sini.
+ */
+
+const bcrypt = require('bcryptjs');
+const logger = require('../utils/logger');
+const prisma = require('../config/prisma');
+const { kueri, jalankan } = require('../config/sqlMentah');
+const ActivityLogger = require('../utils/activityLogger');
+const { SANDI_DEFAULT } = require('../config/sandiDefault');
+const { PERAN_INTERNAL_DPMD } = require('../config/peranDpmd');
+
+const MAKS_HASIL_ALAT = 1800;
+const MAKS_PERMINTAAN_HARIAN = 3;
+const galat = (pesan, status = 400) => Object.assign(new Error(pesan), { status });
+
+// no_hp DPMD bebas format ("0812-…", "+62 812…"): digit saja, awalan 0 → 62.
+const NOMOR_SQL = `(CASE WHEN regexp_replace(COALESCE(no_hp, ''), '[^0-9]', '', 'g') LIKE '0%'
+	THEN '62' || substr(regexp_replace(no_hp, '[^0-9]', '', 'g'), 2)
+	ELSE regexp_replace(COALESCE(no_hp, ''), '[^0-9]', '', 'g') END)`;
+
+// --- Akun DPMD ---
+
+const akunDpmd = async (nomor) => {
+	if (!nomor) return null;
+	const baris = await kueri(
+		`SELECT id, name, email, role, desa_id, bidang_id, dinas_id, kecamatan_id FROM users
+		  WHERE is_active = TRUE AND ${NOMOR_SQL} = ? LIMIT 2`,
+		[String(nomor)],
+	);
+	return baris.length === 1 ? baris[0] : null; // nomor ganda bisa salah orang
+};
+
+// Bentuk sama dengan req.user dari middleware auth, supaya izin Gema berlaku apa adanya.
+const pelakuGema = (akun) => (akun && PERAN_INTERNAL_DPMD.includes(String(akun.role)) ? {
+	id: String(akun.id),
+	name: akun.name,
+	email: akun.email,
+	role: akun.role,
+	desa_id: akun.desa_id ?? null,
+	bidang_id: akun.bidang_id ?? null,
+	dinas_id: akun.dinas_id ?? null,
+	kecamatan_id: akun.kecamatan_id ?? null,
+	mfa: true,
+} : null);
+
+const potong = (teks) => (teks.length > MAKS_HASIL_ALAT ? `${teks.slice(0, MAKS_HASIL_ALAT)}…` : teks);
+
+const tanyaDpmd = async (pertanyaan, pelaku, nomor) => {
+	const gema = require('./gemaLLM.service');
+	const h = await gema.jawab(String(pertanyaan).slice(0, 500), pelaku, `wa:${nomor}`);
+	const kolom = (h.kolom || []).slice(0, 5);
+	const baris = (h.baris || []).slice(0, 8).map((b) => kolom.map((k) => `${k.label}: ${b[k.kunci] ?? '—'}`).join('; '));
+	return potong([h.kalimat, ...baris, h.total > baris.length ? `(total ${h.total} baris, tampil ${baris.length})` : '']
+		.filter(Boolean).join('\n'));
+};
+
+// --- FORBASI (endpoint integrasi di backend FORBASI CT 111) ---
+
+const forbasiSiap = () => Boolean(process.env.FORBASI_WA_AI_URL && process.env.FORBASI_WA_AI_TOKEN);
+
+const forbasi = async (path, body) => {
+	if (!forbasiSiap()) throw galat('Integrasi FORBASI belum diatur', 503);
+	const r = await fetch(`${process.env.FORBASI_WA_AI_URL.replace(/\/$/, '')}/api/integrasi/wa-ai${path}`, {
+		method: 'POST',
+		headers: { 'Content-Type': 'application/json', 'x-integrasi-token': process.env.FORBASI_WA_AI_TOKEN },
+		body: JSON.stringify(body),
+		signal: AbortSignal.timeout(60000),
+	});
+	const json = await r.json().catch(() => ({}));
+	if (!r.ok || !json.success) throw galat(`FORBASI: ${json.message || `HTTP ${r.status}`}`, r.status === 404 ? 404 : 502);
+	return json.data;
+};
+
+const tanyaForbasi = async (pertanyaan, nomor) => {
+	const d = await forbasi('/tanya', { nomor, pesan: String(pertanyaan).slice(0, 1000) });
+	return potong(String(d?.jawaban || 'Tidak ada jawaban dari helpdesk FORBASI.'));
+};
+
+// --- Permintaan reset sandi ---
+
+const KOLOM = `id, sistem, kata, nomor, jid, nama_wa, status, dibuat, diproses, oleh, akun_label, catatan`;
+
+const rapikan = (b) => ({
+	...b,
+	dibuat: b.dibuat ? new Date(b.dibuat).toISOString() : null,
+	diproses: b.diproses ? new Date(b.diproses).toISOString() : null,
+});
+
+// Dipanggil alat model. Mengembalikan teks untuk model; tidak pernah mengubah sandi.
+const catatPermintaan = async ({ sistem, kata, nomor, jid, namaWa }) => {
+	if (!['dpmd', 'forbasi'].includes(sistem)) return 'Sistem harus dpmd atau forbasi; tanyakan dulu ke pengirim.';
+	const k = String(kata || '').trim().slice(0, 100);
+	if (k.length < 2) return 'Nama akun/email/username belum jelas; tanyakan dulu ke pengirim.';
+	if (sistem === 'forbasi' && !forbasiSiap()) return 'Reset sandi FORBASI belum bisa lewat chat ini; minta pengirim memakai helpdesk FORBASI.';
+	const [{ n }] = await kueri(
+		"SELECT COUNT(*)::int AS n FROM wa_ai_permintaan WHERE nomor = ? AND dibuat > NOW() - INTERVAL '24 hours'",
+		[String(nomor || '')],
+	);
+	if (n >= MAKS_PERMINTAAN_HARIAN) return 'Permintaan dari nomor ini sudah banyak hari ini; sampaikan admin akan memprosesnya, jangan catat lagi.';
+	const [baru] = await kueri(
+		'INSERT INTO wa_ai_permintaan (sistem, kata, nomor, jid, nama_wa) VALUES (?, ?, ?, ?, ?) RETURNING id',
+		[sistem, k, String(nomor || ''), jid, namaWa ? String(namaWa).slice(0, 100) : null],
+	);
+	beritahuPengelola(sistem, nomor).catch((e) => logger.warn(`WA AI: push permintaan gagal: ${e.message}`));
+	return `Permintaan #${baru.id} tercatat. Sandi BELUM berubah: admin akan memeriksa dulu, lalu sandi baru dikirim lewat chat ini. Sampaikan itu ke pengirim; jangan menyebut atau mengarang sandi.`;
+};
+
+// Push hanya ke akun pengelola WhatsApp (isinya chat pribadi), bukan semua superadmin.
+const beritahuPengelola = async (sistem, nomor) => {
+	const nama = String(process.env.WA_AI_PENGELOLA || 'borgxy').split(',').map((x) => x.trim()).filter(Boolean);
+	const akun = await prisma.users.findMany({ where: { role: 'superadmin', name: { in: nama, mode: 'insensitive' } }, select: { id: true } });
+	if (!akun.length) return;
+	const push = require('./pushNotification.service');
+	await push.sendToRoles([], {
+		title: 'Permintaan reset sandi lewat WhatsApp',
+		body: `${sistem.toUpperCase()} · +${nomor || '?'} menunggu persetujuan Anda.`,
+		data: { type: 'wa_ai_permintaan', url: '/superadmin/whatsapp-ai' },
+	}, { userIds: akun.map((a) => String(a.id)) });
+};
+
+const daftarPermintaan = async () => (await kueri(
+	`SELECT ${KOLOM} FROM wa_ai_permintaan ORDER BY (status IN ('menunggu', 'gagal')) DESC, dibuat DESC LIMIT 50`,
+)).map(rapikan);
+
+const jumlahMenunggu = async () => Number((await kueri("SELECT COUNT(*)::int AS n FROM wa_ai_permintaan WHERE status = 'menunggu'"))[0]?.n) || 0;
+
+const ambilPermintaan = async (id) => {
+	const [b] = await kueri(`SELECT ${KOLOM} FROM wa_ai_permintaan WHERE id = ?`, [Number(id)]);
+	if (!b) throw galat('Permintaan tidak ditemukan', 404);
+	return b;
+};
+
+const kandidat = async (id) => {
+	const p = await ambilPermintaan(id);
+	if (p.sistem === 'forbasi') return forbasi('/cari-akun', { kata: p.kata, nomor: p.nomor });
+	const pola = `%${p.kata.replace(/[\\%_]/g, '\\$&')}%`;
+	const baris = await kueri(
+		`SELECT id, name, email, role, (${NOMOR_SQL} = ?) AS cocok FROM users
+		  WHERE is_active = TRUE AND role <> 'superadmin' AND (name ILIKE ? OR email ILIKE ?)
+		  ORDER BY (${NOMOR_SQL} = ?) DESC, id LIMIT 5`,
+		[p.nomor, pola, pola, p.nomor],
+	);
+	return baris.map((b) => ({ id: String(b.id), username: b.email, nama: b.name, peran: b.role, cocok_nomor: Boolean(Number(b.cocok)) }));
+};
+
+// Klaim atomik: dua klik bersamaan tidak bisa menyetel ulang dua kali. 'gagal' boleh dicoba lagi.
+const klaim = async (id, statusBaru) => {
+	const [b] = await kueri(
+		`UPDATE wa_ai_permintaan SET status = ?, diproses = NOW() WHERE id = ? AND status IN ('menunggu', 'gagal') RETURNING ${KOLOM}`,
+		[statusBaru, Number(id)],
+	);
+	if (!b) throw galat('Permintaan sudah diproses', 409);
+	return b;
+};
+
+const selesai = (id, { status, oleh, akunId, akunLabel, catatan }) => jalankan(
+	'UPDATE wa_ai_permintaan SET status = ?, oleh = ?, akun_id = ?, akun_label = ?, catatan = ?, diproses = NOW() WHERE id = ?',
+	[status, oleh || null, akunId ? String(akunId) : null, akunLabel || null, catatan || null, Number(id)],
+);
+
+const setelDpmd = async (akunId, pengelola) => {
+	const target = await prisma.users.findUnique({ where: { id: BigInt(akunId) }, select: { id: true, name: true, email: true, role: true, is_active: true } });
+	if (!target || !target.is_active) throw galat('Akun DPMD tidak ditemukan atau nonaktif', 404);
+	if (String(target.role) === 'superadmin') throw galat('Akun superadmin tidak bisa disetel ulang lewat WhatsApp', 403);
+	// Sama dengan reset lewat Gema: sandi default, dan pemilik akun dipaksa menggantinya saat login.
+	await prisma.users.update({
+		where: { id: target.id },
+		data: { password: await bcrypt.hash(SANDI_DEFAULT, 10), plain_password: SANDI_DEFAULT, updated_at: new Date() },
+	});
+	ActivityLogger.log({
+		userId: pengelola?.id,
+		userName: pengelola?.name || 'Pengelola WhatsApp AI',
+		userRole: pengelola?.role || 'superadmin',
+		module: 'wa_ai',
+		action: 'reset_password',
+		entityType: 'user',
+		entityId: String(target.id),
+		entityName: target.name,
+		description: `${pengelola?.name || 'Pengelola'} menyetujui reset sandi akun ${target.name} (${target.email}) yang diminta lewat WhatsApp`,
+		newValue: { password: 'default', via: 'wa_ai' },
+	});
+	return {
+		label: `${target.name} (${target.email})`,
+		pesan: `Sandi akun DPMD Anda (${target.email}) sudah disetel ulang ke sandi default: ${SANDI_DEFAULT}\n`
+			+ 'Silakan masuk di https://dpmd.bogorkab.go.id lalu ganti sandinya; sistem akan memintanya. '
+			+ 'Verifikasi 2 langkah (Google Authenticator) tetap seperti biasa.',
+	};
+};
+
+const setelForbasi = async (akunId) => {
+	const d = await forbasi('/reset-sandi', { user_id: Number(akunId) });
+	return {
+		label: `@${d.username}`,
+		pesan: `Sandi akun FORBASI Anda (@${d.username}) sudah disetel ulang.\nSandi sementara: ${d.sandi_sementara}\n`
+			+ 'Silakan masuk di https://forbasi.or.id lalu segera ganti sandinya.',
+	};
+};
+
+/**
+ * Setujui permintaan: setel ulang sandi akun pilihan pengelola, lalu kirim lewat chat peminta.
+ * `wa` = { kirimTeks, catat } dari waAi.service (disuntik agar tidak saling require).
+ */
+const setujui = async (id, akunId, pengelola, wa) => {
+	if (!akunId || !/^\d+$/.test(String(akunId))) throw galat('akun_id wajib dipilih');
+	const p = await klaim(id, 'diproses');
+	let hasil;
+	try {
+		hasil = p.sistem === 'forbasi' ? await setelForbasi(akunId) : await setelDpmd(akunId, pengelola);
+	} catch (e) {
+		await selesai(id, { status: 'gagal', oleh: pengelola?.name, akunId, catatan: `Sandi tidak diubah: ${e.message}`.slice(0, 250) });
+		throw e;
+	}
+	let terkirim = true;
+	try {
+		await wa.kirimTeks(p.jid, hasil.pesan);
+	} catch (e) {
+		terkirim = false;
+		logger.warn(`WA AI: sandi #${id} sudah disetel tapi WA gagal: ${e.message}`);
+	}
+	await selesai(id, terkirim
+		? { status: 'disetujui', oleh: pengelola?.name, akunId, akunLabel: hasil.label }
+		// Sandi FORBASI sementara tidak disimpan di mana pun: setujui ulang untuk membuat sandi baru.
+		: { status: 'gagal', oleh: pengelola?.name, akunId, akunLabel: hasil.label, catatan: 'Sandi sudah diubah, tapi pesan WhatsApp gagal terkirim. Setujui ulang untuk mengirim sandi baru.' });
+	wa.catat('sandi_disetel', p.jid, { alasan: `${p.sistem.toUpperCase()} ${hasil.label}${terkirim ? '' : ' (WA gagal)'}` });
+	return { status: terkirim ? 'disetujui' : 'gagal', terkirim };
+};
+
+const tolak = async (id, pengelola, wa) => {
+	const p = await klaim(id, 'ditolak');
+	await selesai(id, { status: 'ditolak', oleh: pengelola?.name });
+	try {
+		await wa.kirimTeks(p.jid, 'Mohon maaf, permintaan reset sandi belum bisa kami proses lewat chat ini. Silakan hubungi admin aplikasinya secara langsung ya.');
+	} catch (e) {
+		logger.warn(`WA AI: pesan penolakan #${id} gagal: ${e.message}`);
+	}
+	return { status: 'ditolak' };
+};
+
+module.exports = {
+	akunDpmd, pelakuGema, tanyaDpmd, forbasiSiap, tanyaForbasi,
+	catatPermintaan, daftarPermintaan, jumlahMenunggu, kandidat, setujui, tolak,
+};

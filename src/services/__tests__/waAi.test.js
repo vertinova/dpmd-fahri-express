@@ -1,7 +1,37 @@
 jest.mock('../../utils/logger', () => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn() }));
 
 let mockCfg;
-jest.mock('../../config/prisma', () => ({}));
+// Tabel wa_ai_chat & wa_ai_jejak tiruan: bertahan melewati waAi._reset() (= restart backend).
+const mockDb = { chat: new Map(), jejak: [], paksa: null };
+jest.mock('../../config/prisma', () => ({
+	app_settings: {
+		findUnique: jest.fn(async () => (mockDb.paksa === null ? null : { setting_value: mockDb.paksa })),
+		upsert: jest.fn(async ({ create }) => { mockDb.paksa = create.setting_value; }),
+	},
+}));
+jest.mock('../../config/sqlMentah', () => ({
+	kueri: jest.fn(async (sql, p = []) => {
+		if (sql.includes('FROM wa_ai_chat WHERE chat_id')) {
+			const b = mockDb.chat.get(p[0]);
+			return b ? [JSON.parse(JSON.stringify(b))] : [];
+		}
+		if (sql.includes('jadwal_balas IS NOT NULL')) return [...mockDb.chat].filter(([, b]) => b.jadwal_balas != null).map(([k]) => ({ chat_id: k }));
+		if (sql.includes('COUNT(*)')) return [{ n: mockDb.jejak.filter((j) => j.jenis === 'dibalas').length }];
+		if (sql.includes('FROM wa_ai_jejak')) return [...mockDb.jejak].reverse();
+		throw new Error(`kueri tak dikenal: ${sql}`);
+	}),
+	jalankan: jest.fn(async (sql, p = []) => {
+		if (sql.includes('INSERT INTO wa_ai_chat')) {
+			mockDb.chat.set(p[0], { diam_sampai: p[1], jadwal_balas: p[2], antre: JSON.parse(p[3]), riwayat: JSON.parse(p[4]), balasan: JSON.parse(p[5]), meta: JSON.parse(p[6]) });
+		} else if (sql.includes('INSERT INTO wa_ai_jejak')) {
+			const [waktu, jenis, chatId, nama, teks, alasan] = p;
+			mockDb.jejak.push({ waktu, jenis, chatId, nama, teks, alasan });
+		} else if (!sql.startsWith('DELETE')) throw new Error(`perintah tak dikenal: ${sql}`);
+		return 1;
+	}),
+}));
+jest.mock('../serverAlerts.service', () => ({ periksa: jest.fn() }));
+const alerts = require('../serverAlerts.service');
 jest.mock('../waAiPengaturan.service', () => ({
 	...jest.requireActual('../waAiPengaturan.service'),
 	ambilPengaturan: jest.fn(async () => mockCfg),
@@ -34,7 +64,7 @@ beforeEach(() => {
 	});
 	mockCfg = {
 		mode: 'aktif', nomor_uji: [], sasaran: 'asing', kecuali: [], jeda_menit: 10, jeda_lanjut_menit: 1,
-		diam_jam: 12, maks_per_jam: 4, persona: 'Persona uji', balasan_cadangan: 'Cadangan uji',
+		diam_jam: 12, maks_per_jam: 4, maks_per_hari: 40, jam_nonaktif: null, persona: 'Persona uji', balasan_cadangan: 'Cadangan uji',
 	};
 	llmIsi = 'Jawaban AI';
 	isMyContact = false;
@@ -45,6 +75,10 @@ beforeEach(() => {
 	llmLambat = false;
 	riwayat = null;
 	waAi._reset();
+	mockDb.chat.clear();
+	mockDb.jejak.length = 0;
+	mockDb.paksa = null;
+	alerts.periksa.mockClear();
 	global.fetch = jest.fn(async (url) => {
 		if (url.includes('/lids/')) {
 			const lid = decodeURIComponent(url.split('/lids/')[1]);
@@ -256,7 +290,7 @@ test('daftar kecuali: nomor langsung dan @lid terpetakan tidak dibalas', async (
 	await waAi.terima(masuk('111@lid', 'halo'));
 	await maju(11);
 	expect(kirim()).toHaveLength(0);
-	expect(waAi.jejakTerbaru().filter((j) => j.jenis === 'diabaikan' && j.alasan === 'dikecualikan')).toHaveLength(2);
+	expect((await waAi.jejakTerbaru()).filter((j) => j.jenis === 'diabaikan' && j.alasan === 'dikecualikan')).toHaveLength(2);
 });
 
 test('LLM menjawab [DIAM]: tidak dikirim, tercatat diam_ai', async () => {
@@ -264,7 +298,7 @@ test('LLM menjawab [DIAM]: tidak dikirim, tercatat diam_ai', async () => {
 	await waAi.terima(masuk('1@c.us', 'halo'));
 	await maju(11);
 	expect(kirim()).toHaveLength(0);
-	expect(waAi.jejakTerbaru().some((j) => j.jenis === 'diam_ai')).toBe(true);
+	expect((await waAi.jejakTerbaru()).some((j) => j.jenis === 'diam_ai')).toBe(true);
 });
 
 test('balasan cadangan kosong + LLM gagal: diam, tercatat gagal', async () => {
@@ -273,7 +307,7 @@ test('balasan cadangan kosong + LLM gagal: diam, tercatat gagal', async () => {
 	await waAi.terima(masuk('1@c.us', 'halo'));
 	await maju(11);
 	expect(kirim()).toHaveLength(0);
-	expect(waAi.jejakTerbaru().some((j) => j.jenis === 'gagal')).toBe(true);
+	expect((await waAi.jejakTerbaru()).some((j) => j.jenis === 'gagal')).toBe(true);
 });
 
 test('ujiJawaban: tidak mengirim apa pun dan memakai persona yang diberikan', async () => {
@@ -287,7 +321,171 @@ test('ujiJawaban: tidak mengirim apa pun dan memakai persona yang diberikan', as
 test('setelah dibalas: jejak terbaru berjenis dibalas', async () => {
 	await waAi.terima(masuk('1@c.us', 'halo'));
 	await maju(11);
-	expect(waAi.jejakTerbaru()[0].jenis).toBe('dibalas');
+	expect((await waAi.jejakTerbaru())[0].jenis).toBe('dibalas');
+});
+
+// --- State di database: bertahan saat backend restart ---
+
+const dariSaya = (to, body, extra) => ({ event: 'message.any', payload: { from: '62999@c.us', to, fromMe: true, source: 'app', body, ...extra } });
+const llmTerakhir = () => {
+	const llm = global.fetch.mock.calls.filter((c) => c[0].includes('/chat/completions'));
+	return JSON.parse(llm[llm.length - 1][1].body).messages;
+};
+
+test('restart: masa diam setelah pemilik membalas tetap berlaku', async () => {
+	await waAi.terima(dariSaya('1@c.us', 'nanti saya cek'));
+	waAi._reset(); // memori hilang, DB tetap
+	await waAi.terima(masuk('1@c.us', 'halo lagi'));
+	await maju(11);
+	expect(kirim()).toHaveLength(0);
+	expect((await waAi.jejakTerbaru())[0].alasan).toBe('pemilik baru membalas');
+});
+
+test('restart: balasan yang sudah terjadwal dilanjutkan', async () => {
+	await waAi.terima(masuk('1@c.us', 'halo'));
+	await maju(3);
+	waAi._reset(); // timer ikut hilang
+	await waAi.pulihkanJadwal();
+	await maju(8);
+	expect(kirim()).toHaveLength(1);
+	expect(mockDb.chat.get('1@c.us').jadwal_balas).toBeNull();
+});
+
+test('restart: jadwal yang terlewat >30 menit dibatalkan', async () => {
+	await waAi.terima(masuk('1@c.us', 'halo'));
+	waAi._reset();
+	await maju(45);
+	await waAi.pulihkanJadwal();
+	await maju(11);
+	expect(kirim()).toHaveLength(0);
+	expect((await waAi.jejakTerbaru())[0].alasan).toBe('jadwal terlewat saat backend mati');
+});
+
+test('balasan pemilik masuk riwayat sebagai assistant; pesan saat diam ikut riwayat', async () => {
+	mockCfg.diam_jam = 1;
+	await waAi.terima(masuk('1@c.us', 'pak, mau tanya'));
+	await maju(11);
+	await waAi.terima(dariSaya('1@c.us', 'iya silakan'));
+	await waAi.terima(masuk('1@c.us', 'soal dana desa'));
+	waAi._reset();
+	await maju(61);
+	await waAi.terima(masuk('1@c.us', 'jadi gimana pak?'));
+	await maju(11);
+	expect(kirim()).toHaveLength(2);
+	const m = llmTerakhir().slice(1);
+	expect(m.map((x) => x.role)).toEqual(['user', 'assistant', 'user']);
+	expect(m[1].content).toBe('Jawaban AI\niya silakan');
+	expect(m[2].content).toBe('soal dana desa\njadi gimana pak?');
+});
+
+test('chat yang tidak dilayani AI: balasan pemilik tidak disimpan', async () => {
+	await waAi.terima(dariSaya('5@c.us', 'rahasia keluarga'));
+	expect(mockDb.chat.get('5@c.us').riwayat).toEqual([]);
+});
+
+// --- Batas harian, jadwal, perintah, nama kontak ---
+
+test('batas harian keseluruhan', async () => {
+	mockCfg.maks_per_hari = 2;
+	for (const id of ['1@c.us', '2@c.us', '3@c.us']) await waAi.terima(masuk(id, 'halo'));
+	await maju(11);
+	expect(kirim()).toHaveLength(2);
+	expect((await waAi.jejakTerbaru()).some((j) => j.alasan === 'batas balasan harian')).toBe(true);
+});
+
+test('dalamJamNonaktif: WIB, hari kerja, melewati tengah malam', () => {
+	const kerja = { hari: [1, 2, 3, 4, 5], mulai: '07:30', selesai: '16:00' };
+	const wib = (s) => Date.parse(`${s}+07:00`);
+	expect(waAi.dalamJamNonaktif(kerja, wib('2026-11-30T09:00:00'))).toBe(true); // Senin
+	expect(waAi.dalamJamNonaktif(kerja, wib('2026-11-30T16:00:00'))).toBe(false);
+	expect(waAi.dalamJamNonaktif(kerja, wib('2026-11-29T09:00:00'))).toBe(false); // Minggu
+	expect(waAi.dalamJamNonaktif(null, wib('2026-11-30T09:00:00'))).toBe(false);
+	const malam = { hari: [1, 2, 3, 4, 5, 6, 7], mulai: '22:00', selesai: '06:00' };
+	expect(waAi.dalamJamNonaktif(malam, wib('2026-11-30T23:30:00'))).toBe(true);
+	expect(waAi.dalamJamNonaktif(malam, wib('2026-11-30T05:59:00'))).toBe(true);
+	expect(waAi.dalamJamNonaktif(malam, wib('2026-11-30T12:00:00'))).toBe(false);
+});
+
+test('jam nonaktif: tidak dibalas', async () => {
+	mockCfg.jam_nonaktif = { hari: [1, 2, 3, 4, 5, 6, 7], mulai: '00:00', selesai: '23:59' };
+	jest.setSystemTime(Date.parse('2026-11-30T12:00:00+07:00'));
+	await waAi.terima(masuk('1@c.us', 'halo'));
+	await maju(11);
+	expect(kirim()).toHaveLength(0);
+	expect((await waAi.jejakTerbaru())[0].alasan).toBe('jam nonaktif');
+});
+
+test('parsePerintah', () => {
+	expect(waAi.parsePerintah('AI off')).toEqual({ status: 'off', durasi: null });
+	expect(waAi.parsePerintah(' ai on 2 jam ')).toEqual({ status: 'on', durasi: 2 * 3600000 });
+	expect(waAi.parsePerintah('AI OFF 30 menit')).toEqual({ status: 'off', durasi: 30 * 60000 });
+	expect(waAi.parsePerintah('AI offline dulu ya')).toBeNull();
+	expect(waAi.parsePerintah('tolong matikan AI off')).toBeNull();
+});
+
+test('perintah "AI off" ke nomor sendiri: AI berhenti, dikonfirmasi; "AI on" menyalakan lagi', async () => {
+	await waAi.terima(dariSaya('62999@c.us', 'AI off'));
+	expect(JSON.parse(kirim()[0][1].body)).toMatchObject({ chatId: '62999@c.us', text: expect.stringContaining('dimatikan') });
+	waAi._reset(); // status off juga bertahan restart
+	await waAi.terima(masuk('1@c.us', 'halo'));
+	await maju(11);
+	expect(kirim()).toHaveLength(1);
+
+	await waAi.terima(dariSaya('62999@c.us', 'AI on'));
+	await waAi.terima(masuk('2@c.us', 'halo'));
+	await maju(11);
+	expect(kirim().map((c) => JSON.parse(c[1].body).chatId)).toEqual(['62999@c.us', '62999@c.us', '2@c.us']);
+});
+
+test('perintah "AI on 2 jam" mengabaikan jam nonaktif, lalu kedaluwarsa', async () => {
+	mockCfg.jam_nonaktif = { hari: [1, 2, 3, 4, 5, 6, 7], mulai: '00:00', selesai: '23:59' };
+	jest.setSystemTime(Date.parse('2026-11-30T12:00:00+07:00'));
+	await waAi.terima(dariSaya('62999@c.us', 'AI on 2 jam'));
+	await waAi.terima(masuk('1@c.us', 'halo'));
+	await maju(11);
+	expect(kirim()).toHaveLength(2);
+	await maju(120);
+	await waAi.terima(masuk('2@c.us', 'halo'));
+	await maju(11);
+	expect(kirim()).toHaveLength(2);
+});
+
+test('teks "AI off" ke orang lain bukan perintah', async () => {
+	await waAi.terima(dariSaya('1@c.us', 'AI off'));
+	expect(mockDb.paksa).toBeNull();
+	expect(kirim()).toHaveLength(0);
+});
+
+test('nama kontak dikirim ke AI di ujung prompt sistem', async () => {
+	mockCfg.sasaran = 'semua';
+	isMyContact = undefined;
+	nama = 'Budi Kades';
+	await waAi.terima(masuk('1@c.us', 'halo'));
+	await maju(11);
+	const sistem = llmTerakhir()[0].content;
+	expect(sistem.startsWith('Kamu membalas')).toBe(true);
+	expect(sistem).toMatch(/Budi Kades\. Sapa dengan namanya/);
+	expect(sistem).toContain('buku kontak pemilik');
+});
+
+// --- Pemantau sesi ---
+
+test('pemantau sesi: status bukan WORKING â†’ periksa(true); mode mati â†’ periksa(false)', async () => {
+	global.fetch = jest.fn(async () => ({ ok: true, json: async () => ({ status: 'SCAN_QR_CODE', me: null }) }));
+	await waAi.pantauSesi();
+	expect(alerts.periksa).toHaveBeenLastCalledWith('wa_ai:sesi', true, expect.objectContaining({ level: 'critical' }));
+
+	global.fetch = jest.fn(async () => ({ ok: true, json: async () => ({ status: 'WORKING', me: { id: '62999@c.us' } }) }));
+	await waAi.pantauSesi();
+	expect(alerts.periksa).toHaveBeenLastCalledWith('wa_ai:sesi', false, expect.anything());
+
+	global.fetch = jest.fn(async () => { throw new Error('ECONNREFUSED'); });
+	await waAi.pantauSesi();
+	expect(alerts.periksa.mock.calls.at(-1)[2].message).toContain('ECONNREFUSED');
+
+	mockCfg.mode = 'mati';
+	await waAi.pantauSesi();
+	expect(alerts.periksa).toHaveBeenLastCalledWith('wa_ai:sesi', false);
 });
 
 // --- Riwayat WAHA, jid ganda, dan pengalihan ---
@@ -320,7 +518,7 @@ test('riwayat WAHA: pemilik membalas 30 menit lalu tanpa webhook → diam', asyn
 	await waAi.terima(masuk('1@c.us', 'halo'));
 	await maju(11);
 	expect(kirim()).toHaveLength(0);
-	expect(waAi.jejakTerbaru()[0].alasan).toBe('pemilik baru membalas');
+	expect((await waAi.jejakTerbaru())[0].alasan).toBe('pemilik baru membalas');
 });
 
 test('riwayat WAHA: pernah dibalas pemilik (2 hari lalu), sasaran asing → diam', async () => {
@@ -328,7 +526,7 @@ test('riwayat WAHA: pernah dibalas pemilik (2 hari lalu), sasaran asing → diam
 	await waAi.terima(masuk('1@c.us', 'kang'));
 	await maju(11);
 	expect(kirim()).toHaveLength(0);
-	expect(waAi.jejakTerbaru()[0].alasan).toBe('pernah Anda balas');
+	expect((await waAi.jejakTerbaru())[0].alasan).toBe('pernah Anda balas');
 });
 
 test('riwayat WAHA jadi konteks LLM; balasan bot sendiri tidak dianggap pemilik', async () => {
@@ -358,7 +556,7 @@ test('pemilik membalas saat LLM berpikir (hanya terlihat di riwayat WAHA): batal
 	riwayat = [...riwayat, { id: 'b', fromMe: true, body: 'aku yg jawab', timestamp: detik(0) }];
 	await maju(5);
 	expect(kirim()).toHaveLength(0);
-	expect(waAi.jejakTerbaru()[0].alasan).toBe('pemilik membalas saat AI menyiapkan jawaban');
+	expect((await waAi.jejakTerbaru())[0].alasan).toBe('pemilik membalas saat AI menyiapkan jawaban');
 });
 
 const alih = { alih_nomor: '62895364547298', alih_pesan: 'Nomor ini tidak aktif, hubungi {nomor}' };
@@ -371,12 +569,12 @@ test('pengalihan: kontak tersimpan dengan sasaran alihkan diberi nomor baru, tan
 	expect(kirim()).toHaveLength(1);
 	expect(JSON.parse(kirim()[0][1].body).text).toBe('Nomor ini tidak aktif, hubungi +62 895-3645-47298');
 	expect(urls().some((u) => u.includes('/chat/completions'))).toBe(false);
-	expect(waAi.jejakTerbaru()[0].jenis).toBe('dialihkan');
+	expect((await waAi.jejakTerbaru())[0].jenis).toBe('dialihkan');
 
 	await waAi.terima(masuk('628111@c.us', 'bro??'));
 	await maju(11);
 	expect(kirim()).toHaveLength(1);
-	expect(waAi.jejakTerbaru()[0].alasan).toBe('nomor baru sudah diberikan hari ini');
+	expect((await waAi.jejakTerbaru())[0].alasan).toBe('nomor baru sudah diberikan hari ini');
 });
 
 test('pengalihan: nomor baru sudah diberikan sebelum restart (terlihat di riwayat WAHA) → tidak diulang', async () => {
@@ -386,7 +584,7 @@ test('pengalihan: nomor baru sudah diberikan sebelum restart (terlihat di riwaya
 	await waAi.terima(masuk('628111@c.us', 'bro'));
 	await maju(11);
 	expect(kirim()).toHaveLength(0);
-	expect(waAi.jejakTerbaru()[0].alasan).toBe('nomor baru sudah diberikan hari ini');
+	expect((await waAi.jejakTerbaru())[0].alasan).toBe('nomor baru sudah diberikan hari ini');
 });
 
 test('aturan per nomor menimpa sasaran', async () => {
@@ -415,6 +613,80 @@ test('mode uji: nomor uji bisa diuji dengan aturan alihkan', async () => {
 	expect(JSON.parse(kirim()[0][1].body).text).toContain('+62 895-3645-47298');
 });
 
+// --- Alat model: data DPMD/FORBASI & permintaan reset sandi ---
+
+jest.mock('../waAiAkun.service', () => ({
+	...jest.requireActual('../waAiAkun.service'),
+	akunDpmd: jest.fn(async () => null),
+	tanyaDpmd: jest.fn(async () => 'Kecamatan Cibinong punya 12 desa.'),
+	catatPermintaan: jest.fn(async () => 'Permintaan #1 tercatat. Sandi BELUM berubah.'),
+	jumlahMenunggu: jest.fn(async () => 0),
+}));
+const akunWa = require('../waAiAkun.service');
+
+// Putaran LLM berurutan: tiap elemen = message dari model.
+const putaranLLM = (daftar) => {
+	const asli = global.fetch;
+	global.fetch = jest.fn(async (url, opsi) => {
+		if (url.includes('/chat/completions')) {
+			const m = daftar.shift() || { content: 'Jawaban akhir' };
+			return { ok: true, json: async () => ({ choices: [{ message: m }] }) };
+		}
+		return asli(url, opsi);
+	});
+};
+const panggilLLM = () => global.fetch.mock.calls.filter((c) => c[0].includes('/chat/completions')).map((c) => JSON.parse(c[1].body));
+const panggil = (name, args) => ({ content: null, tool_calls: [{ id: 'c1', type: 'function', function: { name, arguments: JSON.stringify(args) } }] });
+
+test('alat: nomor tanpa akun DPMD → tanpa data_dpmd; reset sandi tetap bisa dicatat', async () => {
+	akunWa.akunDpmd.mockResolvedValueOnce(null);
+	putaranLLM([panggil('catat_permintaan_reset_sandi', { sistem: 'dpmd', akun: 'budi@desa.id' }), { content: 'Baik, admin akan cek dulu ya.' }]);
+	await waAi.terima(masuk('628111@c.us', 'saya lupa sandi dpmd, akun budi@desa.id'));
+	await maju(11);
+	const [p1, p2] = panggilLLM();
+	expect(p1.tools.map((t) => t.function.name)).toEqual(['catat_permintaan_reset_sandi']);
+	expect(akunWa.catatPermintaan).toHaveBeenCalledWith(expect.objectContaining({ sistem: 'dpmd', kata: 'budi@desa.id', nomor: '628111', jid: '628111@c.us' }));
+	expect(p2.messages.at(-1)).toMatchObject({ role: 'tool', tool_call_id: 'c1', content: expect.stringContaining('BELUM berubah') });
+	expect(JSON.parse(kirim()[0][1].body).text).toBe('Baik, admin akan cek dulu ya.');
+});
+
+test('alat: akun internal DPMD → data_dpmd memakai identitas akun itu', async () => {
+	const { PERAN_INTERNAL_DPMD } = require('../../config/peranDpmd');
+	akunWa.akunDpmd.mockResolvedValueOnce({ id: 77, name: 'Sekdis', email: 's@x', role: PERAN_INTERNAL_DPMD[0] });
+	putaranLLM([panggil('data_dpmd', { pertanyaan: 'berapa desa di Cibinong?' }), { content: 'Ada 12 desa, Pak.' }]);
+	await waAi.terima(masuk('628222@c.us', 'berapa desa di Cibinong?'));
+	await maju(11);
+	expect(panggilLLM()[0].tools.map((t) => t.function.name)).toContain('data_dpmd');
+	expect(panggilLLM()[0].messages[0].content).toContain('terdaftar di sistem DPMD sebagai Sekdis');
+	expect(akunWa.tanyaDpmd).toHaveBeenCalledWith('berapa desa di Cibinong?', expect.objectContaining({ id: '77', mfa: true }), '628222');
+	expect(JSON.parse(kirim()[0][1].body).text).toBe('Ada 12 desa, Pak.');
+});
+
+test('alat: akun desa (bukan peran Gema) → tanpa data_dpmd', async () => {
+	akunWa.akunDpmd.mockResolvedValueOnce({ id: 5, name: 'Desa X', role: 'desa' });
+	putaranLLM([{ content: 'Nanti saya cek ya.' }]);
+	await waAi.terima(masuk('628333@c.us', 'data bumdes desa saya?'));
+	await maju(11);
+	expect(panggilLLM()[0].tools.map((t) => t.function.name)).not.toContain('data_dpmd');
+});
+
+test('alat: model meminta alat terus-menerus → putaran terakhir tanpa alat, tetap ada jawaban', async () => {
+	putaranLLM([1, 2, 3].map(() => panggil('catat_permintaan_reset_sandi', { sistem: 'dpmd', akun: 'x1' })).concat([{ content: 'Sudah dicatat.' }]));
+	await waAi.terima(masuk('628444@c.us', 'reset sandi'));
+	await maju(11);
+	const p = panggilLLM();
+	expect(p).toHaveLength(4);
+	expect(p[3].tools).toBeUndefined();
+	expect(JSON.parse(kirim()[0][1].body).text).toBe('Sudah dicatat.');
+});
+
+test('alat: nama alat asing tidak dijalankan', async () => {
+	putaranLLM([panggil('hapus_semua', {}), { content: 'Maaf.' }]);
+	await waAi.terima(masuk('628555@c.us', 'halo'));
+	await maju(11);
+	expect(panggilLLM()[1].messages.at(-1).content).toBe('Alat tidak ada.');
+});
+
 test('keduanya: jawaban AI + pesan nomor baru dalam satu kiriman, nomor baru sekali sehari', async () => {
 	Object.assign(mockCfg, alih, { sasaran: 'keduanya' });
 	isMyContact = true;
@@ -433,14 +705,14 @@ test('keduanya: AI memilih [DIAM] tetapi nomor baru tetap dikirim', async () => 
 	await waAi.terima(masuk('628111@c.us', 'oke'));
 	await maju(11);
 	expect(JSON.parse(kirim()[0][1].body).text).toBe('Nomor ini tidak aktif, hubungi +62 895-3645-47298');
-	expect(waAi.jejakTerbaru()[0].jenis).toBe('dialihkan');
+	expect((await waAi.jejakTerbaru())[0].jenis).toBe('dialihkan');
 });
 
 test('jejak diam_ai mencatat sumber konteks', async () => {
 	llmIsi = '[DIAM]';
 	await waAi.terima(masuk('1@c.us', 'gimana caranya'));
 	await maju(11);
-	expect(waAi.jejakTerbaru()[0]).toMatchObject({ jenis: 'diam_ai', alasan: 'riwayat WAHA tidak tersedia, konteks memori' });
+	expect((await waAi.jejakTerbaru())[0]).toMatchObject({ jenis: 'diam_ai', alasan: 'riwayat WAHA tidak tersedia, konteks cadangan' });
 });
 
 test('setelah restart: kiriman bot (source=api) di riwayat WAHA tidak dianggap pemilik', async () => {

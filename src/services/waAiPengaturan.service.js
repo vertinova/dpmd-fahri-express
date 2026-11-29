@@ -70,6 +70,10 @@ const bawaan = () => ({
 	jeda_lanjut_menit: 1,
 	diam_jam: 12,
 	maks_per_jam: 4,
+	// Pengaman blokir WhatsApp bila mendadak banyak chat masuk (jendela 24 jam bergulir).
+	maks_per_hari: 40,
+	// null = selalu aktif; { hari: [1..7, Senin=1], mulai: 'JJ:MM', selesai: 'JJ:MM' } WIB = AI tidak membalas.
+	jam_nonaktif: null,
 	persona: PERSONA_BAWAAN,
 	balasan_cadangan: 'Terima kasih, pesannya sudah saya terima. Nanti saya balas ya.',
 });
@@ -85,6 +89,18 @@ const bulat = (v, nama, min, max) => {
 const daftar = (v, nama, maks) => {
 	if (!Array.isArray(v)) throw galat(`${nama} harus berupa daftar`);
 	return v.slice(0, maks + 1);
+};
+
+const POLA_JAM = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+const jamNonaktif = (v) => {
+	if (v === null || v === undefined) return null;
+	if (typeof v !== 'object' || Array.isArray(v)) throw galat('jam_nonaktif harus objek atau null');
+	const hari = [...new Set(daftar(v.hari, 'jam_nonaktif.hari', 7))].map(Number);
+	if (!hari.length || hari.some((h) => !Number.isInteger(h) || h < 1 || h > 7)) throw galat('hari jam nonaktif harus 1 (Senin) sampai 7 (Minggu)');
+	for (const k of ['mulai', 'selesai']) if (typeof v[k] !== 'string' || !POLA_JAM.test(v[k])) throw galat(`jam_nonaktif.${k} harus berformat JJ:MM`);
+	if (v.mulai === v.selesai) throw galat('jam mulai dan selesai nonaktif tidak boleh sama');
+	return { hari: hari.sort((a, b) => a - b), mulai: v.mulai, selesai: v.selesai };
 };
 
 const validasi = (input = {}) => {
@@ -136,6 +152,8 @@ const validasi = (input = {}) => {
 		jeda_lanjut_menit: bulat(input.jeda_lanjut_menit, 'jeda_lanjut_menit', 0, 60),
 		diam_jam: bulat(input.diam_jam, 'diam_jam', 0, 168),
 		maks_per_jam: bulat(input.maks_per_jam, 'maks_per_jam', 1, 30),
+		maks_per_hari: bulat(input.maks_per_hari, 'maks_per_hari', 1, 500),
+		jam_nonaktif: jamNonaktif(input.jam_nonaktif),
 		persona,
 		balasan_cadangan: cadangan,
 	};
