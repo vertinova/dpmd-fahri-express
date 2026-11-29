@@ -61,7 +61,16 @@ router.put('/pengaturan', kelola, bungkus(async (req) => {
 }));
 
 // Uji mutu: pesan contoh dijalankan ulang otomatis tiap persona berubah, atau dari tombol di halaman.
-router.get('/uji-mutu', kelola, bungkus(async () => ({ jumlah_kasus: ujiMutu.KASUS.length, hasil: await ujiMutu.hasilTerakhir() })));
+router.get('/uji-mutu', kelola, bungkus(async () => {
+	const tambahan = await ujiMutu.kasusTambahan();
+	return { jumlah_kasus: ujiMutu.KASUS.length + tambahan.length, kasus_tambahan: tambahan, hasil: await ujiMutu.hasilTerakhir() };
+}));
+// Kasus tambahan dibuat dari jejak (jawaban AI yang keliru) agar ikut diuji tiap persona berubah.
+router.post('/uji-mutu/kasus', kelola, bungkus((req) => ujiMutu.tambahKasus(req.body || {}, req.user.name)));
+router.delete('/uji-mutu/kasus/:id', kelola, bungkus(async (req) => {
+	await ujiMutu.hapusKasus(String(req.params.id));
+	return { ok: true };
+}));
 router.post('/uji-mutu', kelola, bungkus(async (req) => ujiMutu.jalankan((await pengaturan.ambilPengaturan()).persona, `dijalankan ${req.user.name}`)));
 
 router.get('/status', kelola, bungkus(async () => {

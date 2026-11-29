@@ -52,3 +52,32 @@ test('jalankan: semua kasus dinilai & tersimpan; persona baru saat berjalan dian
 	expect(waAi.ujiJawaban.mock.calls.some((c) => c[1] === 'P2')).toBe(false);
 	expect(waAi.ujiJawaban).toHaveBeenCalledWith(expect.any(String), 'P3', { denganAlat: true });
 });
+
+test('normalKasus: teks dicocokkan persis (bukan regex) & validasi', () => {
+	const k = uji.normalKasus({ pesan: ' status bankeu? ', memuat: 'dicek (nanti)', tidak_memuat: 'Rp.', alat: 'panduan_aplikasi' });
+	expect(k.pesan).toBe('status bankeu?');
+	expect(k.harap[0]).toBe('balas');
+	const cek = uji.nilai(k.harap, { jawaban: 'Nanti dicek (nanti) ya', diam: false, alat: ['panduan_aplikasi'] });
+	expect(cek.every((c) => c.lulus)).toBe(true);
+	// "Rp." harus persis: "Rp5" tidak dianggap memuat "Rp."
+	expect(uji.nilai([{ tidak_memuat: k.harap[2].tidak_memuat }], { jawaban: 'Rp5', diam: false })[0].lulus).toBe(true);
+	expect(uji.normalKasus({ pesan: 'oke', diam: true }).harap).toEqual(['diam']);
+	expect(() => uji.normalKasus({ pesan: '' })).toThrow('pesan wajib');
+	expect(() => uji.normalKasus({ pesan: 'x', diam: true, memuat: 'a' })).toThrow('AI diam');
+	expect(() => uji.normalKasus({ pesan: 'x', alat: 'hapus_semua' })).toThrow('alat tidak dikenal');
+});
+
+test('tambah & hapus kasus; kasus tambahan ikut putaran berikutnya', async () => {
+	const baru = await uji.tambahKasus({ pesan: 'kasus dari jejak', memuat: 'dicek' }, 'borgxy');
+	expect(baru).toMatchObject({ pesan: 'kasus dari jejak', oleh: 'borgxy' });
+	expect((await uji.semuaKasus()).map((k) => k.id)).toContain(baru.id);
+	waAi.ujiJawaban.mockReset();
+	waAi.ujiJawaban.mockResolvedValue({ jawaban: 'nanti dicek', diam: false, alat: [] });
+	uji.jalankan('P9', 'uji kasus');
+	for (let i = 0; i < 200 && !((await uji.hasilTerakhir())?.sebab === 'uji kasus' && (await uji.hasilTerakhir())?.selesai); i += 1) await new Promise((r) => setImmediate(r));
+	const h = await uji.hasilTerakhir();
+	expect(h.hasil.find((x) => x.id === baru.id)).toMatchObject({ lulus: true });
+	await uji.hapusKasus(baru.id);
+	expect(await uji.kasusTambahan()).toEqual([]);
+	await expect(uji.hapusKasus(baru.id)).rejects.toMatchObject({ status: 404 });
+});

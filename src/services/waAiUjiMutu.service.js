@@ -36,18 +36,71 @@ const nilai = (harap, { jawaban, diam, alat = [] }) => harap.map((h) => {
 	return { ket: `tidak memuat /${h.tidak_memuat}/`, lulus: !new RegExp(h.tidak_memuat, 'i').test(jawaban) };
 });
 
-const simpan = (data) => prisma.app_settings.upsert({
-	where: { setting_key: KUNCI },
-	update: { setting_value: JSON.stringify(data), updated_at: new Date() },
-	create: { setting_key: KUNCI, setting_value: JSON.stringify(data), description: 'Hasil uji mutu WhatsApp AI terakhir', updated_at: new Date() },
+const tulis = (kunci, nilaiJson, ket) => prisma.app_settings.upsert({
+	where: { setting_key: kunci },
+	update: { setting_value: JSON.stringify(nilaiJson), updated_at: new Date() },
+	create: { setting_key: kunci, setting_value: JSON.stringify(nilaiJson), description: ket, updated_at: new Date() },
 });
+const baca = async (kunci) => {
+	const b = await prisma.app_settings.findUnique({ where: { setting_key: kunci } });
+	try { return b ? JSON.parse(b.setting_value) : null; } catch { return null; } // rusak = anggap belum ada
+};
+const simpan = (data) => tulis(KUNCI, data, 'Hasil uji mutu WhatsApp AI terakhir');
+
+// --- Kasus tambahan dari jejak (dibuat pengelola di halaman) ---
+
+const KUNCI_KASUS = 'wa_ai_uji_kasus';
+const MAKS_KASUS = 30;
+const ALAT_UJI = ['panduan_aplikasi', 'teruskan_ke_pemilik', 'catat_permintaan_reset_sandi', 'kontak_admin_desa', 'ingat_tentang_kontak'];
+const galat = (pesan, status = 400) => Object.assign(new Error(pesan), { status });
+// Teks dari pengelola dicocokkan apa adanya (bukan regex): tak ada pola rusak atau lambat.
+const teksPersis = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+const kasusTambahan = async () => (await baca(KUNCI_KASUS)) || [];
+const semuaKasus = async () => [
+	...KASUS.map((k, i) => ({ ...k, id: `bawaan-${i}`, bawaan: true })),
+	...await kasusTambahan(),
+];
+
+/** { pesan, diam, memuat, tidak_memuat, alat } dari halaman → { pesan, harap }. */
+const normalKasus = (input) => {
+	const pesan = String(input?.pesan || '').trim();
+	if (!pesan || pesan.length > 1000) throw galat('pesan wajib diisi, maksimal 1000 karakter');
+	const diam = input.diam === true;
+	const harap = [diam ? 'diam' : 'balas'];
+	for (const kunci of ['memuat', 'tidak_memuat']) {
+		const t = String(input[kunci] || '').trim();
+		if (t.length > 200) throw galat(`${kunci} maksimal 200 karakter`);
+		if (t && diam) throw galat('harapan "AI diam" tidak bisa disertai teks jawaban');
+		if (t) harap.push({ [kunci]: teksPersis(t) });
+	}
+	if (input.alat) {
+		if (diam || !ALAT_UJI.includes(input.alat)) throw galat('alat tidak dikenal');
+		harap.push({ alat: input.alat });
+	}
+	return { pesan, harap };
+};
+
+const tambahKasus = async (input, oleh) => {
+	const kasus = normalKasus(input);
+	const daftar = await kasusTambahan();
+	if (daftar.length >= MAKS_KASUS) throw galat(`kasus tambahan maksimal ${MAKS_KASUS}; hapus yang lama dulu`);
+	const baru = { id: crypto.randomBytes(4).toString('hex'), ...kasus, oleh: oleh || null, dibuat: Date.now() };
+	await tulis(KUNCI_KASUS, [...daftar, baru], 'Kasus uji mutu WhatsApp AI dari jejak');
+	return baru;
+};
+
+const hapusKasus = async (id) => {
+	const daftar = await kasusTambahan();
+	const sisa = daftar.filter((k) => k.id !== id);
+	if (sisa.length === daftar.length) throw galat('kasus tidak ditemukan', 404);
+	await tulis(KUNCI_KASUS, sisa, 'Kasus uji mutu WhatsApp AI dari jejak');
+};
 
 let berjalan = false;
 
 const hasilTerakhir = async () => {
-	const b = await prisma.app_settings.findUnique({ where: { setting_key: KUNCI } });
-	let h = null;
-	try { h = b ? JSON.parse(b.setting_value) : null; } catch { /* rusak = anggap belum ada */ }
+	const h = await baca(KUNCI);
 	// Tercatat berjalan tapi proses ini tidak menjalankannya = terputus restart backend.
 	if (h?.berjalan && !berjalan) Object.assign(h, { berjalan: false, terputus: true });
 	return h;
@@ -59,15 +112,15 @@ const putaran = async (persona, sebab) => {
 	const waAi = require('./waAi.service');
 	const data = { sebab, persona: ringkasPersona(persona), mulai: Date.now(), selesai: null, berjalan: true, hasil: [] };
 	await simpan(data);
-	for (const k of KASUS) {
+	for (const k of await semuaKasus()) {
 		const t0 = Date.now();
 		let r;
 		try {
 			const j = await waAi.ujiJawaban(k.pesan, persona, { denganAlat: true });
 			const cek = nilai(k.harap, j);
-			r = { pesan: k.pesan, jawaban: j.jawaban, alat: j.alat, cek, lulus: cek.every((c) => c.lulus) };
+			r = { id: k.id, pesan: k.pesan, jawaban: j.jawaban, alat: j.alat, cek, lulus: cek.every((c) => c.lulus) };
 		} catch (e) {
-			r = { pesan: k.pesan, jawaban: null, alat: [], cek: [], lulus: false, galat: e.message };
+			r = { id: k.id, pesan: k.pesan, jawaban: null, alat: [], cek: [], lulus: false, galat: e.message };
 		}
 		data.hasil.push({ ...r, ms: Date.now() - t0 });
 		await simpan(data);
@@ -95,4 +148,4 @@ const jalankan = (persona, sebab) => {
 	return { dimulai: true };
 };
 
-module.exports = { KASUS, nilai, jalankan, hasilTerakhir, ringkasPersona };
+module.exports = { KASUS, ALAT_UJI, nilai, normalKasus, kasusTambahan, semuaKasus, tambahKasus, hapusKasus, jalankan, hasilTerakhir, ringkasPersona };
