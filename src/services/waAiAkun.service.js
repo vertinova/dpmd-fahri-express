@@ -172,10 +172,41 @@ const jawabCepat = async (nomor, teks) => {
 // --- Panduan aplikasi: FAQ helpdesk DPMD + dokumen alur tiga aplikasi (src/pengetahuan/*.md),
 // dinilai pencocok yang sama dengan bot helpdesk ---
 
-const URL_APLIKASI = 'https://dpmd.bogorkab.go.id';
+const URL_APLIKASI = { dpmd: 'https://dpmd.bogorkab.go.id', forbasi: 'https://forbasi.or.id', astadesa: 'https://astadesa.rmlabs.id' };
 const APLIKASI = { dpmd: 'Sistem Informasi DPMD', forbasi: 'FORBASI', astadesa: 'ASTA DESA' };
 // Langkah alur bisa panjang; tetap dibatasi agar prompt LLM CPU tidak membengkak.
 const MAKS_PANDUAN = 4000;
+const PANDUAN_KOSONG = 'Tidak ada panduan yang cocok.';
+
+/** Catat pertanyaan cara pakai yang tak menemukan panduan (bahan menambah dokumen alur). Tak pernah menggagalkan balasan. */
+const catatTakTerjawab = async ({ aplikasi, pertanyaan, chatId, nama }) => {
+	if (!chatId || !String(pertanyaan || '').trim()) return;
+	const app = APLIKASI[aplikasi] ? aplikasi : 'dpmd';
+	const q = String(pertanyaan).trim().slice(0, 500);
+	const n = nama ? String(nama).slice(0, 100) : null;
+	try {
+		// Model bisa memanggil alat berulang dalam satu giliran: pertanyaan sama dalam 1 jam tidak digandakan.
+		await jalankan(
+			`INSERT INTO wa_ai_tak_terjawab (aplikasi, pertanyaan, chat_id, nama)
+			SELECT ?::varchar, ?::text, ?::varchar, ?::varchar
+			WHERE NOT EXISTS (SELECT 1 FROM wa_ai_tak_terjawab WHERE chat_id = ? AND aplikasi = ? AND pertanyaan = ? AND waktu > NOW() - INTERVAL '1 hour')`,
+			[app, q, chatId, n, chatId, app, q],
+		);
+	} catch (e) {
+		logger.warn(`WA AI: catat tak terjawab gagal: ${e.message}`);
+	}
+};
+
+const daftarTakTerjawab = async () => {
+	const baris = await kueri('SELECT id, waktu, aplikasi, pertanyaan, nama FROM wa_ai_tak_terjawab WHERE selesai = FALSE ORDER BY waktu DESC, id DESC LIMIT 200');
+	return baris.map((b) => ({ ...b, id: String(b.id), waktu: new Date(b.waktu).toISOString() }));
+};
+
+const selesaiTakTerjawab = async (id) => {
+	if (!/^\d+$/.test(String(id)) || Number(id) < 1) throw galat('ID tidak valid');
+	await jalankan('UPDATE wa_ai_tak_terjawab SET selesai = TRUE WHERE id = ?', [id]);
+	return { id: String(id) };
+};
 
 /** "## judul / Kata kunci: … / Untuk: … / isi" → bentuk FAQ, supaya dinilai cariFaq apa adanya. */
 const uraiAlur = (teks, aplikasi) => String(teks).replace(/<!--[\s\S]*?-->/g, '').split(/^## /m).slice(1).map((blok) => {
@@ -186,7 +217,8 @@ const uraiAlur = (teks, aplikasi) => String(teks).replace(/<!--[\s\S]*?-->/g, ''
 	};
 	const keywords = ambil('Kata kunci:');
 	const untuk = ambil('Untuk:');
-	return { aplikasi, jenis: 'alur aplikasi', question: judul.trim(), keywords, untuk, answer: baris.join('\n').trim() };
+	const tautan = ambil('Tautan:');
+	return { aplikasi, jenis: 'alur aplikasi', question: judul.trim(), keywords, untuk, action_url: tautan || null, answer: baris.join('\n').trim() };
 }).filter((b) => b.question && b.answer);
 
 let bagianAlur = null;
@@ -213,7 +245,7 @@ const panduanAplikasi = async (pertanyaan, login, aplikasi = 'dpmd') => {
 	const hasil = Bot.cariFaq(String(pertanyaan).slice(0, 500), sumber, { batas: 3 })
 		// Skor 2 = satu kata judul sama ("cara upload perdes" → "unggahan gagal"): lebih berbahaya daripada "tidak ada".
 		.filter((h) => h.skor >= 3 && h.cakupan >= 0.3);
-	const tidakAda = 'Tidak ada panduan yang cocok. Jangan mengarang langkah: katakan akan dicek, lalu panggil teruskan_ke_pemilik.';
+	const tidakAda = `${PANDUAN_KOSONG} Jangan mengarang langkah: katakan akan dicek, lalu panggil teruskan_ke_pemilik.`;
 	if (!hasil.length) return tidakAda;
 	// Pencocok kata kunci tak membedakan program mirip (LPJ Bankeu vs LPJ Bantuan Provinsi): model yang menilai.
 	return [
@@ -221,7 +253,7 @@ const panduanAplikasi = async (pertanyaan, login, aplikasi = 'dpmd') => {
 		...hasil.map(({ faq }) => {
 			const tautan = !faq.action_url ? null
 				: /^https?:\/\//.test(faq.action_url) ? faq.action_url
-					: `${URL_APLIKASI}${faq.action_url.startsWith('/') ? '' : '/'}${faq.action_url}`;
+					: `${URL_APLIKASI[app]}${faq.action_url.startsWith('/') ? '' : '/'}${faq.action_url}`;
 			return `Panduan (${faq.jenis}${faq.untuk ? `, untuk ${faq.untuk}` : ''}): ${faq.question}\n${faq.answer}${tautan ? `\nTautan: ${tautan}` : ''}`;
 		}),
 	].join('\n\n').slice(0, MAKS_PANDUAN);
@@ -580,6 +612,6 @@ const tolak = async (id, pengelola, wa) => {
 };
 
 module.exports = {
-	akunDpmd, pelakuGema, tanyaDpmd, wilayahAkun, tanyaWilayah, cocokCepat, siapCepat, teksChat, jawabCepat, panduanAplikasi, uraiAlur, _aturAlur, astaSiap, tanyaAsta, normWil, _resetAsta, forbasiSiap, tanyaForbasi, kontakAdminDesa,
+	akunDpmd, pelakuGema, tanyaDpmd, wilayahAkun, tanyaWilayah, cocokCepat, siapCepat, teksChat, jawabCepat, panduanAplikasi, uraiAlur, _aturAlur, PANDUAN_KOSONG, catatTakTerjawab, daftarTakTerjawab, selesaiTakTerjawab, astaSiap, tanyaAsta, normWil, _resetAsta, forbasiSiap, tanyaForbasi, kontakAdminDesa,
 	catatPermintaan, daftarPermintaan, jumlahMenunggu, kandidat, setujui, tolak, pushPengelola,
 };

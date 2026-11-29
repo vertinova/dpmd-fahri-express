@@ -15,6 +15,7 @@ Dibuka lewat peramban (browser) di HP atau komputer, dan bisa dipasang di layar 
 ## Cara masuk (login) ke ASTA GEODESA
 Kata kunci: login, masuk, cara masuk, username, kata sandi, password, captcha, verifikasi keamanan, ingat saya, tidak bisa login, halaman login
 Untuk: semua
+Tautan: /admin/login
 1. Buka alamat aplikasi; halaman awal otomatis membawa ke halaman login berjudul "Selamat Datang" ("Masuk untuk melanjutkan pendataan desa.").
 2. Isi "Username atau Email" (boleh salah satunya), lalu "Kata Sandi".
 3. Baca kode huruf/angka (5 karakter) pada gambar, ketik di kolom "Verifikasi Keamanan". Bila gambar sulit dibaca, tekan "Ganti Kode".
@@ -67,6 +68,7 @@ Minta akun baru ke operator desa atau super admin; sebutkan nama, nomor WhatsApp
 ## Cara mengganti kata sandi sendiri dan aturan kata sandi
 Kata kunci: ganti kata sandi, ubah password, sandi baru, aturan sandi, minimal 12 karakter, profil saya, perbarui sandi, password lemah
 Untuk: semua
+Tautan: /admin/profile
 1. Buka menu akun (kanan atas) lalu "Profil Saya", atau di HP petugas: Pengaturan > "Profil Saya".
 2. Di bagian "Kata sandi" isi "Kata sandi saat ini", "Kata sandi baru", dan "Konfirmasi kata sandi baru".
 3. Tekan "Perbarui", lalu konfirmasi "Ya, Perbarui" pada pertanyaan "Perbarui Kata Sandi?".
@@ -76,6 +78,7 @@ Aturan di produksi: minimal 12 karakter, berisi huruf besar dan kecil, angka, se
 ## Mengubah profil; kenapa Kecamatan dan Desa tidak bisa diubah
 Kata kunci: profil saya, ubah profil, ganti nama, nomor whatsapp, kecamatan terkunci, desa tidak bisa diganti, wilayah diatur admin, avatar, foto profil, NIP
 Untuk: semua
+Tautan: /admin/profile
 Buka "Profil Saya", bagian "Informasi Pribadi": avatar, username, email, Nama Lengkap, NIP (opsional), No Whatsapp, No. Telepon, Kecamatan, Desa / Kelurahan. Tekan "Update" untuk menyimpan.
 Catatan: No Whatsapp dipakai untuk verifikasi, pastikan nomor yang sama.
 Untuk petugas, operator desa, dan verifikator kecamatan, isian Kecamatan dan Desa tampil abu-abu dengan keterangan "Wilayah diatur oleh admin." Wilayah menentukan data yang boleh dilihat dan desa tempat data tersimpan, jadi hanya admin yang boleh mengubahnya. Bila petugas pindah desa, minta super admin mengubah wilayah akun.
@@ -116,6 +119,7 @@ Menu bawah: Beranda, Peta, Pesan, Pengaturan. Di Pengaturan ada "Profil Saya", "
 ## Mendata keluarga baru (petugas): langkah umum
 Kata kunci: mendata keluarga, isi sensus baru, kuesioner baru, form elektronik, tambah data, input kk, cara mengisi, submit, wizard, langkah pendataan
 Untuk: petugas/kader
+Tautan: /admin/sensuses/create
 1. Di Beranda tekan "Isi Sensus Baru" (atau menu Kuesioner lalu tombol buat baru). Judul halaman "Isi Kuesioner Sensus".
 2. Isi tahap demi tahap lalu tekan Lanjut: "Lokasi & Waktu Pendataan", "1. Identitas Keluarga", "2. Sandang, Pangan, Papan", "3. Pendidikan & Budaya", "4. Kesehatan", "5. Pekerjaan & Sosial", "6. Kehidupan Sosial", "7. Hukum & HAM", "8 & 9. Lingkungan".
 3. Isian bertanda wajib harus diisi sebelum pindah tahap. Draf tersimpan otomatis tiap pindah tahap.
@@ -216,6 +220,7 @@ Teks yang diketik itulah yang tersimpan.
 ## Simpan Draf dan melanjutkan draf (Draf Sensus)
 Kata kunci: draf, draft, simpan draf, draf sensus, lanjutkan draf, draf tersimpan otomatis, hapus draf, belum selesai mengisi
 Untuk: petugas/kader
+Tautan: /admin/draf-sensus
 - Saat mengisi, tombol "Simpan Draf" ada di bagian atas halaman. Draf juga tersimpan otomatis tiap pindah tahap ("Draf tersimpan otomatis"). Foto ikut tersimpan.
 - Buka lagi lewat Beranda kartu "Draf Sensus" (judul halaman "Draf Sensus"). Tiap draf menampilkan nama KK, waktu, jumlah foto dan anggota. Ketuk untuk melanjutkan, tekan ikon tempat sampah untuk menghapus ("Hapus draf ini? Isian dan fotonya ikut terhapus.").
 - Setelah kuesioner berhasil dikirim, draf-nya otomatis hilang.
@@ -303,6 +308,7 @@ Tombol Arsipkan bisa tidak tampil bila akun tidak diberi izin hapus oleh admin.
 ## Mencari dan menyaring daftar kuesioner
 Kata kunci: cari kuesioner, pencarian, filter, saring, cari nik, cari nama kk, tanggal pendataan, rt rw, enumerator, menu kuesioner, daftar kuesioner, tab
 Untuk: petugas/kader, operator desa, kecamatan
+Tautan: /admin/sensuses
 Menu: grup "Sensus Desa" > "Kuesioner" (petugas juga lewat Beranda atau Pengaturan > "Semua Kuesioner Saya").
 - Kolom pencarian: "Cari nama KK, NIK, atau desa". Pencarian NIK dicocokkan dari digit awal, jadi beberapa digit depan cukup; teks tanpa angka tidak mencocokkan NIK.
 - Tab operator desa: "Perlu Verifikasi", "Perlu Revisi", "Semua Data". Tab petugas: "Semua Data", "Perlu Revisi".
@@ -395,6 +401,7 @@ Capaian = jumlah kuesioner yang diinput petugas pada tahun berjalan dibanding ja
 ## Menu Pesan: chat petugas dan operator desa
 Kata kunci: pesan, chat, hubungi operator desa, hubungi verifikator, kirim pesan, obrolan, belum dibaca, lampiran, notifikasi pesan
 Untuk: petugas/kader, operator desa
+Tautan: /admin/pesan
 Menu "Pesan" (menu bawah di HP, sidebar di layar lebar; lencana merah = jumlah belum dibaca) hanya untuk petugas dan operator desa.
 - Petugas: daftar kontak berjudul "Hubungi verifikator desa" (operator desa di desanya). Operator: "Mulai chat dengan enumerator" (petugas di desanya). Percakapan lama juga tampil.
 - Ketik di "Tulis pesan…" (maks. 5000 karakter), kirim. Pesan kosong ditolak: "Tulis pesannya dulu." Tombol "← Semua pesan" kembali ke daftar. Halaman menyegarkan diri tiap 15 detik.
@@ -442,6 +449,7 @@ Capaian dihitung dari kuesioner yang DIINPUT pada tahun berjalan (bukan tanggal 
 ## Peta Sebaran (menu Web GIS): cara memakai
 Kata kunci: peta sebaran, peta, web gis, layer, filter peta, cari aset, lokasi saya, cetak peta a3, titik rumah di peta, titik tidak muncul, satelit, peta kosong
 Untuk: semua
+Tautan: /admin/map
 Menu "Peta Sebaran" ada di grup "Web GIS" (petugas lewat menu bawah "Peta"). Halaman harus dimuat penuh; bila peta kosong, muat ulang halaman.
 - Panel kiri punya tiga tab: Layer (nyalakan/matikan layer peta dan atur transparansi), Info (keterangan titik atau area yang diklik), dan Filter (kecamatan "Semua Kecamatan", tanggal, dan lainnya). Kotak "Cari aset..." mencari di peta.
 - Tombol "Temukan Lokasi Saya (GPS)" memusatkan peta ke posisi Anda; "Cetak Peta (A3)" mencetak.
@@ -502,6 +510,7 @@ Hanya NIK 16 digit yang bisa dicek.
 ## Super admin: mengelola akun (menu Users), masuk sebagai, hapus, ekspor
 Kata kunci: kelola akun, menu users, buat akun, hapus akun, masuk sebagai, impersonate, reset password massal, export excel, export pdf, daftar akun, roles, peran
 Untuk: super admin
+Tautan: /admin/users
 Menu "Users" (grup Admin) berisi daftar akun dengan pencarian, filter Role, dan filter wilayah (Kecamatan, Desa).
 - Buat/ubah akun: tab Details (username, email, nama, WhatsApp, telepon, kata sandi, Kecamatan, Desa) dan tab Roles. Kecamatan wajib untuk petugas, operator desa, dan verifikator kecamatan; Desa wajib untuk petugas dan operator desa. Kata sandi kosong saat ubah = tidak berubah.
 - "Reset Password": satu akun (konfirmasi "Ya, reset") atau massal lewat pilihan baris; akun super admin dilewati.
@@ -513,6 +522,7 @@ Di panel tidak ada ekspor data kuesioner; ekspor yang ada hanya daftar akun.
 ## Super admin: Pemakaian Aplikasi petugas
 Kata kunci: pemakaian aplikasi, pakai web atau hp, sudah pindah ke web, masih aplikasi hp, tidak aktif 7 hari, terpasang, pantau petugas, monitor pemakaian
 Untuk: super admin
+Tautan: /admin/pemakaian-aplikasi
 Menu "Pemakaian Aplikasi" (grup Admin; judul "Pemakaian Aplikasi Enumerator") memantau apakah petugas sudah memakai versi web. Kolom: Enumerator, Desa, Status, "Aplikasi HP terakhir", "Web terakhir", dan "Terpasang" (pernah dibuka dari ikon layar utama). Dihitung dari 7 hari terakhir.
 Status: "Sudah pindah ke web", "Pakai keduanya", "Masih aplikasi HP", "Tidak aktif 7 hari". Bisa disaring dengan filter Status. Hanya super admin yang melihat halaman ini.
 <!-- sumber: app/Filament/Pages/PemakaianAplikasi.php, app/Http/Controllers/AplikasiWebController.php -->

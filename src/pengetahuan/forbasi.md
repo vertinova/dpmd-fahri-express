@@ -3,6 +3,7 @@
 ## Mendaftar akun baru di FORBASI
 Kata kunci: daftar akun, registrasi, buat akun, bikin akun, sign up, daftar forbasi, daftar klub, daftar pelatih, daftar juri, daftar penyelenggara, username sudah terdaftar, email sudah terdaftar
 Untuk: semua
+Tautan: /register
 1. Buka https://forbasi.or.id lalu klik "Daftar" (atau buka halaman /register).
 2. Langkah 1 "Akun": isi Username (tanpa spasi, minimal 3 karakter), Email, Password (minimal 6 karakter), Konfirmasi password. Klik "Lanjut Pilih Role".
 3. Langkah 2 "Role": pilih salah satu: "Klub / Anggota" (pengajuan KTA dan kegiatan klub), "Penyelenggara" (pengajuan perizinan event), "Pelatih" (akun lisensi pelatih), atau "Juri" (akun lisensi juri). Klik tombol "Buat Akun ... & Masuk".
@@ -17,6 +18,7 @@ Akun Pengcab (cabang), Pengprov/Pengda (provinsi), dan PB tidak didaftarkan send
 ## Login ke akun FORBASI dan masalah login
 Kata kunci: login, masuk, tidak bisa login, gagal login, username atau password salah, akun dinonaktifkan, lupa username, tidak bisa masuk, error login, sesi berakhir, kembali ke login
 Untuk: semua
+Tautan: /login
 1. Buka https://forbasi.or.id dan klik "Masuk" (halaman /login).
 2. Isi Username dan Password, lalu klik tombol masuk. Muncul "Login berhasil!" lalu Anda diarahkan ke dasbor sesuai peran: klub/anggota ke /anggota, Pengcab ke /pengcab, Pengprov ke /pengda, PB ke /pb, penyelenggara ke /penyelenggara, pelatih/juri ke /license-user.
 Pesan galat:
@@ -54,6 +56,7 @@ Untuk: semua
 ## Mengajukan KTA (Kartu Tanda Anggota) klub
 Kata kunci: ajukan KTA, daftar KTA, bikin KTA, buat KTA, kartu anggota, KTA klub, pengajuan KTA, submit KTA, upload SK, logo klub, cara dapat KTA
 Untuk: anggota/klub
+Tautan: /anggota/kta/submit
 1. Login sebagai klub/anggota (/anggota). Di bilah bawah buka tab "Ajukan" (hanya tampil bila belum ada pengajuan aktif).
 2. Isi form: Nama Klub*, Provinsi*, Kota/Kabupaten*, Alamat Sekretariat (maks 45 karakter), Nama Ketua, Nama Sekolah* (bukan sekolah: isi tanda "-"), Nama Pelatih, Nama Manajer, No. HP (hanya angka, mis. 08xxxxxxxxxx).
 3. Unggah berkas: "SK Pendirian Klub"* (JPG/PNG/PDF), "Logo Klub"* (JPG/PNG), "AD/ART/SK" (opsional; JPG/PNG/PDF). Maksimal 2 MB per berkas; logo besar dikecilkan otomatis oleh aplikasi sebelum dicek.
@@ -173,6 +176,7 @@ Informasi publik event ada di https://kejurnas.forbasi.or.id (halaman /kejurnas)
 ## Pengprov: melengkapi Berkas Kontingen sebelum mengajukan klub ke Kejurnas
 Kata kunci: berkas kontingen, SK kontingen, berita acara kejurda, status kejurda pengda, rekap nilai kejurda, belum melaksanakan kejurda, maks 3 tim, berkas terkunci, pengda kejurnas
 Untuk: pengprov
+Tautan: /pengda/kejurnas
 Menu "Kejuaraan" > "Kejurnas" di dasbor Pengprov, bagian "Berkas Kontingen".
 1. Pilih "Status Kejurda Pengda": "Sudah melaksanakan Kejurda" (kuota Utama mengikuti kategori) atau "Belum melaksanakan Kejurda" (paling banyak 3 tim Utama per kategori).
 2. Unggah "Berita Acara Hasil Kejurda" (atau "Berita Acara Seleksi Daerah" bila belum Kejurda)* dan "SK Pengda tentang Anggota Kontingen"*. "Rekapitulasi Nilai Kejurda" opsional. Format JPG/PNG/WebP/PDF, maks 10MB.
@@ -184,6 +188,7 @@ Berkas dikunci setelah batas waktu ubah: "Batas waktu ubah berkas sudah lewat. B
 ## Pengprov: mengajukan klub ke Kejurnas dan membatalkan pengajuan
 Kata kunci: ajukan klub kejurnas, pengajuan kejurnas, kuota kejurnas, kuota penuh, klub belum punya KTA aktif, peringkat daerah, batalkan pengajuan, peserta utama tambahan undangan
 Untuk: pengprov
+Tautan: /pengda/kejurnas
 1. Di Kejurnas, pada kategori yang diinginkan klik "Ajukan klub" lalu pilih jenis: "Utama", "Tambahan", atau "Undangan".
 2. Cari klub ("Cari nama klub, sekolah, atau kota...") dari provinsi Anda. Isi "Nama tim (opsional)" dan "Catatan untuk PB (opsional)"; untuk Tambahan wajib isi peringkat klub di Kejurda/Seleksi Daerah.
 3. Kirim. Pengajuan berstatus menunggu PB.
@@ -199,6 +204,7 @@ Pembatalan: tombol "Batalkan" (status menunggu) atau "Hapus" (ditolak). Yang sud
 ## PB: menyetujui, menolak, menetapkan, atau menarik tim Kejurnas
 Kata kunci: setujui tim kejurnas, tolak pengajuan kejurnas, tetapkan peserta tambahan, tarik tim kejurnas, refund kejurnas, pengembalian biaya kejurnas, tandai dikembalikan, sinkron pembayaran kejurnas
 Untuk: PB
+Tautan: /pb/kejurnas
 Menu "Kejuaraan" > "Kejurnas" > daftar tim.
 - Setujui: tim menjadi undangan bagi klub. Ditolak bila batas pendaftaran sudah lewat ("Perpanjang batas pendaftaran dulu...") atau klub tidak punya KTA aktif. Peserta Tambahan yang disetujui masuk daftar tunggu.
 - Tolak: alasan wajib ("Alasan penolakan wajib diisi"); jatah kuota kembali ke Pengprov, yang diberi notifikasi.
@@ -278,6 +284,7 @@ Syarat dan galat:
 ## Panitia Kejurnas: mengelola info event, paket, dan pesanan
 Kata kunci: panitia kejurnas, role panitia, info event kejurnas, banner kejurnas, galeri, dokumen juknis, tambah paket, kategori paket, pesanan masuk, rekap pesanan, export pesanan, tandai selesai
 Untuk: panitia kejurnas (juga PB)
+Tautan: /panitia-kejurnas
 Login akun panitia lalu buka /panitia-kejurnas (akun PB juga bisa).
 - Info event: Nama event, Tahun, Tema, tanggal mulai/selesai, Kota, Venue utama, Alamat, titik venue di peta, Banner (16:9), jadwal per hari, kontak sekretariat, pertanyaan umum (FAQ), serta tiga batas waktu (pendaftaran, ubah personel & berkas, pemesanan paket). Tombol "Simpan"; ada penanda "Ada perubahan belum disimpan".
 - Dokumen: unggah juknis/THB dalam format PDF saja (maks 30MB); foto galeri JPG/PNG/WebP (maks 8MB per foto, sampai 12 foto sekali unggah).
@@ -288,6 +295,7 @@ Login akun panitia lalu buka /panitia-kejurnas (akun PB juga bisa).
 ## PB: membuat event dan kategori Kejurnas
 Kata kunci: buat event kejurnas, kategori kejurnas, kuota per pengda, biaya kategori, salin dari kejurda, tutup pendaftaran kejurnas, status event kejurnas, hapus event kejurnas
 Untuk: PB
+Tautan: /pb/kejurnas
 Menu "Kejuaraan" > "Kejurnas" (atau "Kejurnas" di menu PB).
 - Event: isi Nama event (wajib), Tahun (2020-2100), tanggal mulai/selesai (selesai tidak boleh sebelum mulai), lokasi, deskripsi, status (Akan Datang, Berlangsung, Selesai, Dibatalkan), dan saklar pendaftaran dibuka/ditutup. Event yang sudah punya tim atau paket tidak bisa dihapus; ubah statusnya menjadi Selesai atau Dibatalkan.
 - Nama + tahun event harus unik: "Event dengan nama dan tahun yang sama sudah ada".
@@ -333,6 +341,7 @@ Galat: "Kelengkapan Puspresnas baru bisa diisi setelah pendaftaran disetujui Pen
 ## Pengcab: memantau/mendaftarkan tim Kejurda
 Kata kunci: kejurda pengcab, daftarkan tim kejurda, pendaftaran klub kejurda, kuota per pengcab, kejurcab, proposal kejurcab, pengcab kejurda jawa barat, daftar tim kejurda pengcab, kejurda luar jabar
 Untuk: pengcab
+Tautan: /pengcab/kejurda
 Menu "Kejuaraan" > "Kejurda" di dasbor Pengcab.
 - Di luar Jawa Barat: tab "Daftarkan Tim": pilih klub dari cabang Anda (klub ber-KTA), kategori, nama tim; klik "Kirim Pendaftaran". Pendaftaran menunggu verifikasi Pengda.
 - Di Jawa Barat: klub mendaftar sendiri; Pengcab hanya memantau ("Di Jawa Barat pendaftaran Kejurda dilakukan sendiri oleh klub... Pengcab hanya dapat memantau.").
@@ -344,6 +353,7 @@ Menu "Kejurcab Saya" / "Ajukan Kejurcab" dipakai Pengcab untuk mengajukan propos
 ## Pengprov: mengelola Kejurda (event, kategori, verifikasi, saldo, pencairan)
 Kata kunci: pengda kejurda, buat event kejurda, kategori kejurda, verifikasi pendaftaran kejurda, setujui kejurda, tolak kejurda, saldo kejurda, pencairan dana kejurda, verifikasi transfer
 Untuk: pengprov
+Tautan: /pengda/kejurda
 Menu "Kejuaraan" > "Kejurda" dengan tab: Pendaftaran, Saldo, Pencairan, Event, Kategori.
 - Event: "Nama Event", tanggal, lokasi, deskripsi; status Akan Datang/Berlangsung/Selesai/Dibatalkan; pendaftaran dapat dibuka/ditutup.
 - Kategori: "Nama Kategori", "Jenjang", "Kuota / Pengcab", "Maks tim / klub".
@@ -355,6 +365,7 @@ Menu "Kejuaraan" > "Kejurda" dengan tab: Pendaftaran, Saldo, Pencairan, Event, K
 ## Penyelenggara: mengajukan perizinan event
 Kata kunci: ajukan event, izin event, perizinan event, penyelenggara event, daftar event, rekomendasi event, surat rekomendasi event, SK PB event, ajukan lomba, penyelenggara lomba PBB
 Untuk: penyelenggara
+Tautan: /penyelenggara/event/submit
 1. Daftar akun dengan role "Penyelenggara" lalu login (dasbor /penyelenggara). Klik ajukan event.
 2. Langkah 1 "Detail Event": Nama Event*, Jenis Event, Tanggal Mulai*, Tanggal Selesai* (tidak boleh sebelum mulai), Lokasi*, "Pengda Terkait"* (provinsi lokasi) dan "Pengcab Terkait"* (kota/kabupaten lokasi), Deskripsi, Penyelenggara, Kontak Person. Unggah "Dokumen Surat", "Proposal Kegiatan" (PDF/JPG/PNG), "Poster Event" (JPG/PNG), maks 5MB per berkas.
 3. Langkah 2 "Mata Lomba & Jadwal": tambahkan mata lomba (nama wajib diisi).
@@ -377,6 +388,7 @@ Galat: "Event sudah diproses"; "Event belum siap untuk approval admin" (tahap se
 ## Pengcab: mengajukan Kejurcab (kejuaraan cabang)
 Kata kunci: kejurcab, ajukan kejurcab, proposal kejurcab, kejuaraan cabang, kejurcab ditolak, perbaiki kejurcab, maksimal 1 kejurcab per tahun, kejurcab pengcab, izin kejurcab
 Untuk: pengcab, pengprov, PB
+Tautan: /pengcab/kejurcab/submit
 1. Pengcab: menu "Kejuaraan" > "Ajukan Kejurcab" (setelah ada pengajuan menjadi "Kejurcab Saya"). Isi nama, tanggal, lokasi, dan berkas persyaratan seperti pengajuan event.
 2. Alur: Pengcab mengajukan -> Pengprov/Pengda menyetujui (terbit surat rekomendasi Pengda) -> PB persetujuan akhir. Pengda melihatnya di "Proposal Kejurcab".
 3. Bila ditolak, Pengcab memperbaiki dan mengajukan ulang: "Kejurcab berhasil diperbaiki dan diajukan ulang".
@@ -442,6 +454,7 @@ Status: Pending (terkirim) -> Diproses -> Approved (disetujui, menunggu penerbit
 ## PB: mengelola gelombang lisensi, form, dan konfigurasi sertifikat
 Kata kunci: gelombang lisensi, buat gelombang, form pendaftaran lisensi, kuota lisensi, harga lisensi, konfigurasi lisensi, stempel sertifikat, SK lisensi, tampilkan di landing page, nonaktifkan gelombang
 Untuk: PB
+Tautan: /pb/license
 Menu "Kelola Lisensi" (dan "Konfigurasi" lisensi).
 - Buat gelombang: jenis lisensi yang dibuka (pelatih/juri jenjang), kuota, harga dengan/tanpa kamar, jendela pendaftaran, pembatasan domisili. Gelombang yang sudah punya pengajuan tidak bisa dihapus (nonaktifkan saja): "Gelombang tidak bisa dihapus karena sudah ada N pengajuan. Nonaktifkan saja."
 - Form pendaftaran per gelombang: field bawaan tidak boleh dihapus (nonaktifkan saja); kode field huruf kecil, angka, garis bawah.

@@ -98,6 +98,8 @@ const idPermintaan = (req) => {
 	return req.params.id;
 };
 router.get('/permintaan', kelola, bungkus(() => akunWa.daftarPermintaan()));
+router.get('/tak-terjawab', kelola, bungkus(() => akunWa.daftarTakTerjawab()));
+router.post('/tak-terjawab/:id/selesai', kelola, bungkus((req) => akunWa.selesaiTakTerjawab(req.params.id)));
 router.get('/permintaan/:id/kandidat', kelola, bungkus((req) => akunWa.kandidat(idPermintaan(req))));
 router.post('/permintaan/:id/setujui', kelola, bungkus(async (req) => {
 	const hasil = await akunWa.setujui(idPermintaan(req), req.body?.akun_id, req.user, waAi);

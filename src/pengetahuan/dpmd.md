@@ -16,6 +16,7 @@ Bila ragu soal status, buka tab Tracking: di sana terlihat tahap Desa, Dinas Ter
 ## Di mana menu Bantuan Keuangan dan tahun anggaran mana yang tersedia?
 Kata kunci: menu bankeu, bantuan keuangan di mana, tahun anggaran, TA 2025, TA 2026, TA 2027, tab pengajuan, tracking, penyaluran, lpj, tidak ada menu bankeu
 Untuk: desa
+Tautan: /desa/bankeu
 Buka menu "Bantuan Keuangan" di sidebar (bagian Bantuan Keuangan), lalu pilih tahun anggaran:
 - TA 2025: tab Proposal dan LPJ (proposal diunggah langsung ke DPMD).
 - TA 2026: tab Pengajuan, Tracking, Bankeu Perubahan, Penyaluran T1 & T2, dan LPJ.
@@ -27,6 +28,7 @@ Jika menu atau tab tidak muncul, akun Anda belum diberi izin fitur "Bantuan Keua
 ## Mengunggah proposal Bantuan Keuangan (desa)
 Kata kunci: upload proposal, unggah proposal, bankeu, tambah proposal, pilih program, infrastruktur, non infrastruktur, judul kegiatan, anggaran usulan, file pdf proposal, cover proposal
 Untuk: desa
+Tautan: /desa/bankeu
 1. Menu Bantuan Keuangan, pilih TA 2026, tab Pengajuan.
 2. Pilih kelompok Infrastruktur atau Non-Infrastruktur, lalu "Pilih Program Infrastruktur" / "Pilih Program Non-Infrastruktur" dan "Pilih Judul Kegiatan".
 3. Isi Nama Kegiatan, Volume, Lokasi, dan Anggaran Usulan (semuanya wajib).
@@ -40,6 +42,7 @@ Pesan yang sering muncul: "Silakan pilih file PDF terlebih dahulu", "File harus 
 ## Mengunggah Surat Pengantar dan Surat Permohonan proposal Bankeu
 Kata kunci: surat pengantar, surat permohonan, dokumen pendukung proposal, surat belum dikirim, kirim surat ke kecamatan, upload surat bankeu, surat desa, surat kecamatan, upload surat, surat pengantar desa
 Untuk: desa
+Tautan: /desa/bankeu
 Sebelum proposal bisa dikirim ke Dinas Terkait, desa wajib mengirim dua surat ke Kecamatan:
 1. Di tab Pengajuan, cari bagian "Dokumen Pendukung Proposal".
 2. Unggah "Surat Pengantar Proposal" dan "Surat Permohonan Proposal" (PDF, maksimal 5 MB per surat).
@@ -52,6 +55,7 @@ Kecamatan juga baru bisa meneruskan proposal ke DPMD bila kedua surat desa ini s
 ## Mengirim proposal Bankeu ke Dinas Terkait (pengajuan awal)
 Kata kunci: kirim proposal, kirim ke dinas, kirim semua ke dinas terkait, submit bankeu, konfirmasi pengiriman, tidak bisa dikirim, hanya 1 kali, kirim bankeu, kirim proposal bankeu, proposal tidak terkirim
 Untuk: desa
+Tautan: /desa/bankeu
 1. Pastikan semua kegiatan yang diajukan sudah diunggah dan kedua surat sudah dikirim ke Kecamatan.
 2. Di tab Pengajuan tekan "Kirim Semua ke Dinas Terkait" (atau tombol kirim per proposal).
 3. Pada "Konfirmasi Pengiriman" baca peringatan, lalu "Ya, Saya Yakin & Kirim!".
@@ -74,6 +78,7 @@ Khusus desa yang sudah punya proposal berjalan: DPMD dapat membuka kembali akses
 ## Apa arti status proposal Bankeu (Menunggu, Di Dinas, Revisi, Ditolak, Disetujui)?
 Kata kunci: status proposal, arti status, menunggu verifikasi, perlu revisi, ditolak dinas, revisi kecamatan, di kecamatan, disetujui, troubleshoot dpmd, belum dikirim, tracking
 Untuk: desa
+Tautan: /desa/bankeu
 Status di tab Tracking dan Pengajuan:
 - Belum Dikirim: proposal sudah diunggah tapi belum dikirim.
 - Dikirim ke Dinas / Di Dinas: sedang diperiksa Dinas Terkait.
@@ -90,6 +95,7 @@ Pada tampilan verifikator, "Perlu Revisi" dipakai untuk revisi maupun tolak.
 ## Proposal Bankeu dikembalikan (revisi atau ditolak), bagaimana memperbaiki dan mengirim ulang?
 Kata kunci: revisi proposal, ditolak, upload ulang, kirim ulang, perbaiki proposal, catatan verifikator, bandingkan, kirim ulang ke dinas, kirim ulang ke kecamatan, dikembalikan
 Untuk: desa
+Tautan: /desa/bankeu
 1. Buka tab Pengajuan atau Tracking, baca catatan dari Dinas, Kecamatan, atau DPMD pada proposal tersebut. Untuk revisi, percakapan juga dibuat otomatis di menu Pesan.
 2. Pada kartu proposal bagian "Upload Ulang Proposal" (ada label Dari DINAS, Dari KECAMATAN, atau TROUBLESHOOT DPMD), unggah PDF perbaikan (boleh ubah nama kegiatan dan anggaran).
 3. Tekan "Kirim Ulang Semua ke Dinas Terkait" atau "Kirim Ulang Semua ke Kecamatan", lalu "Ya, Kirim Ulang!".
@@ -100,6 +106,7 @@ Galat: "Tidak ada proposal revisi yang perlu dikirim ulang. Upload ulang proposa
 ## Pesan galat saat mengunggah, mengedit, atau menghapus proposal Bankeu
 Kata kunci: gagal upload proposal, error upload, proposal tidak bisa dihapus, tidak bisa diedit, file terlalu besar, anggaran melebihi batas, proposal tidak ditemukan, gagal kirim proposal, error bankeu, file pdf tidak bisa diupload
 Untuk: desa
+Tautan: /desa/bankeu
 - "Minimal 1 kegiatan dan judul proposal wajib diisi": pilih kegiatan dan isi judul.
 - "File proposal wajib diupload": belum memilih PDF.
 - "Hanya file PDF yang diperbolehkan untuk proposal": ganti ke PDF. Ukuran maksimal 10 MB; kompres bila lebih.
@@ -115,6 +122,7 @@ Jika terus gagal, periksa sinyal; jika muncul "Jaringan Lemah" tunggu koneksi st
 ## Bagaimana memantau posisi proposal Bankeu (Tracking)?
 Kata kunci: tracking bankeu, pantau proposal, posisi proposal, sudah sampai mana, status tracking, catatan verifikator, riwayat, status proposal saya, proposal sudah dicek belum, lacak proposal
 Untuk: desa
+Tautan: /desa/bankeu
 Buka Bantuan Keuangan, pilih TA, lalu tab "Tracking". Tampil garis tahapan Desa, Dinas Terkait, Kecamatan, DPMD untuk tiap proposal, lengkap dengan status tiap tahap (Selesai, Sedang Diproses, Perlu Revisi, Ditolak, Menunggu) dan catatan dari pemeriksa. Ada juga status dua surat (Pengantar dan Permohonan): sudah diunggah atau belum, dan hasil review Kecamatan.
 Filter status tersedia untuk menyaring proposal. Bila catatan revisi muncul, ikuti topik "Proposal dikembalikan".
 <!-- sumber: fe/src/pages/desa/bankeu/BankeuTrackingTab.jsx -->
@@ -122,6 +130,7 @@ Filter status tersedia untuk menyaring proposal. Bila catatan revisi muncul, iku
 ## Di mana melihat penyaluran Bantuan Keuangan Tahap 1 dan Tahap 2?
 Kata kunci: penyaluran, pencairan, tahap 1, tahap 2, T1 T2, realisasi bankeu, dana cair, dicairkan, sudah cair belum
 Untuk: desa
+Tautan: /desa/bankeu
 Menu Bantuan Keuangan, pilih TA 2026, tab "Penyaluran T1 & T2". Tampil kartu Tahap 1 dan Tahap 2 berisi status (mis. Dicairkan) dan realisasi dalam rupiah, serta total realisasi.
 Datanya diunggah oleh DPMD (Bidang SPKED), bukan diisi desa. Bila tertulis "Data penyaluran TA 2026 belum diunggah DPMD" atau "Belum ada data penyaluran", berarti DPMD belum memasukkan data; tanyakan ke DPMD. Desa tidak dapat mengubah data ini.
 <!-- sumber: fe/src/pages/desa/bankeu/DesaBankeuPenyaluranTab.jsx -->
@@ -129,12 +138,14 @@ Datanya diunggah oleh DPMD (Bidang SPKED), bukan diisi desa. Bila tertulis "Data
 ## Bagaimana proposal dan LPJ Bantuan Keuangan TA 2025?
 Kata kunci: bankeu 2025, TA 2025, proposal 2025, lpj 2025, unggah ke dpmd 2025, bankeu 2025 upload, proposal tahun 2025, lpj tahun 2025, bankeu tahun lalu, unggah proposal 2025
 Untuk: desa
+Tautan: /desa/bankeu
 Pilih TA 2025 di menu Bantuan Keuangan. Ada dua tab: "Proposal" dan "LPJ". Berkas TA 2025 diunggah langsung ke DPMD tanpa tahapan Dinas dan Kecamatan, dan tanpa status persetujuan untuk proposalnya. Unggah PDF (hingga 10 berkas sekali unggah). Khusus LPJ TA 2025, tidak diwajibkan link video dan tidak ada bagian STS (itu mulai TA 2026).
 <!-- sumber: fe/src/pages/desa/bankeu/DesaBankeuPage.jsx, DesaBankeuLpjPage.jsx -->
 
 ## Dinas Terkait: cara memverifikasi proposal Bankeu dan kenapa tidak bisa menyetujui
 Kata kunci: dinas terkait, verifikasi dinas, verifikator, setujui proposal, perlu revisi, tanda tangan, profil saya, konfigurasi dinas, belum diberikan akses desa, data belum lengkap
 Untuk: dinas terkait
+Tautan: /dinas/bankeu
 1. Menu "Verifikasi Bankeu": daftar proposal desa yang masuk ke dinas Anda.
 2. Buka proposal, isi checklist/kuesioner verifikasi, lalu pilih "Setujui" atau tandai "Perlu Revisi" dengan catatan.
 3. Setujui: proposal diteruskan ke Kecamatan (file proposal disimpan sebagai acuan). Revisi atau tolak: kembali ke desa, desa harus mengunggah ulang.
@@ -146,6 +157,7 @@ Saat jaringan lemah, aksi verifikasi diblokir sementara.
 ## Kecamatan: cara memverifikasi proposal Bankeu desa dan mengirim ke DPMD
 Kata kunci: kecamatan bankeu, verifikasi kecamatan, tim verifikasi, quisioner, berita acara, surat pengantar kecamatan, kirim ke dpmd, nomor surat, tanggal merah, batalkan persetujuan
 Untuk: kecamatan
+Tautan: /kecamatan/bankeu
 Menu "Bantuan Keuangan" (bagian Verifikasi) kecamatan, pilih TA lalu desa.
 1. Lengkapi "Tim Verifikasi" kecamatan (jabatan dan nama wajib; ketua tim hanya satu) dan pengaturan kop/tanda tangan.
 2. Periksa tiap proposal yang sudah lolos Dinas: Setujui, Revisi, atau Tolak (revisi/tolak kembali ke desa dengan catatan). "Batalkan Persetujuan" hanya bisa sebelum dikirim ke DPMD.
@@ -190,6 +202,7 @@ Menu desa hanya muncul bila akun punya izin "Bankeu Perubahan".
 ## Mengunggah dan mengirim proposal Bankeu Perubahan (desa)
 Kata kunci: upload proposal perubahan, kirim ke kecamatan, draft, kategori kegiatan, wajib, pilihan, tambah proposal perubahan, hapus proposal perubahan
 Untuk: desa
+Tautan: /desa/bankeu-perubahan
 1. Menu Bantuan Keuangan, pilih TA 2026, tab "Bankeu Perubahan", sub tab "Pengajuan".
 2. Pilih kategori: Wajib, Pilihan Infrastruktur, atau Pilihan Non-Infrastruktur, lalu tekan "Tambah Proposal ... Baru".
 3. Pilih kegiatan, isi judul proposal dan "Isi Detail Proposal", unggah PDF (maksimal 10 MB), anggaran maksimal Rp 1.500.000.000. Satu kegiatan boleh lebih dari satu proposal bila lokasi berbeda.
@@ -200,6 +213,7 @@ Galat: "Judul proposal wajib diisi", "File proposal (PDF) wajib diupload", "File
 ## Proposal Bankeu Perubahan dikembalikan (revisi), bagaimana kirim ulang?
 Kata kunci: revisi perubahan, kirim ulang revisi, dikembalikan untuk revisi, revisi kecamatan, revisi dpmd, upload ulang pdf perubahan, versi proposal, perbaikan proposal perubahan, tombol kirim ulang tidak aktif
 Untuk: desa
+Tautan: /desa/bankeu-perubahan
 Proposal yang dikembalikan tampil dengan label "Revisi Kecamatan", "Revisi DPMD", atau "Dikembalikan untuk Revisi", dan muncul popup "Ada kegiatan yang perlu direvisi" berisi catatan. Tombol "Perbaiki Sekarang" ke daftar proposal, "Lihat Tracking" ke pelacakan.
 1. Buka proposal yang ditandai, baca catatan pemeriksa (versi PDF beranotasi dari Kecamatan juga tersimpan sebagai riwayat revisi).
 2. Unggah ulang PDF perbaikan; semua versi lama tetap tersimpan.
@@ -210,6 +224,7 @@ Tombol kirim ulang baru aktif setelah PDF diunggah ulang. Pesan: "Belum bisa kir
 ## Arti status dan tracking Bankeu Perubahan
 Kata kunci: status perubahan, tracking perubahan, draft, kec pending, dpmd pending, selesai diverifikasi, lolos verifikasi kecamatan, menunggu, sedang diperiksa
 Untuk: desa
+Tautan: /desa/bankeu-perubahan
 Label pada kartu proposal: Draft (belum dikirim), Revisi Kecamatan, Revisi DPMD, atau "Kec: pending/approved/rejected/revision" dan "DPMD: pending/approved/revision" setelah terkirim. Di sub tab Tracking: Menunggu, Sedang diperiksa, Disetujui, Ditolak, Perlu revisi, Belum diterima; dan keterangan "Lolos verifikasi Kecamatan" serta "Selesai diverifikasi".
 Perbedaan penting: revisi dari DPMD pada Bankeu Perubahan umumnya menyangkut Surat Pengantar dan Berita Acara kecamatan (kembali ke kecamatan, bukan ke desa), kecuali DPMD melakukan troubleshoot yang mengembalikan proposal ke desa.
 <!-- sumber: fe/src/pages/desa/bankeu-perubahan/BankeuPerubahanTrackingTab.jsx; be/src/controllers/bankeuPerubahanDpmd.controller.js -->
@@ -217,6 +232,7 @@ Perbedaan penting: revisi dari DPMD pada Bankeu Perubahan umumnya menyangkut Sur
 ## Mengunggah LPJ Bantuan Keuangan (TA 2026)
 Kata kunci: lpj bankeu, lpj bantuan keuangan, upload lpj, unggah lpj, laporan pertanggungjawaban, lpj 2026, file lpj, ukuran lpj
 Untuk: desa
+Tautan: /desa/bankeu
 1. Menu Bantuan Keuangan, pilih TA 2026, tab "LPJ".
 2. Lengkapi dahulu link video wajib (lihat topik video LPJ). Tanpa itu LPJ tidak bisa diunggah.
 3. Pilih berkas PDF (maksimal 100 MB per file, maksimal 10 file sekali unggah), isi catatan bila perlu, tekan "Upload N File LPJ".
@@ -227,6 +243,7 @@ Galat: "File LPJ harus diupload. Pilih minimal satu file PDF.", "Upload gagal: U
 ## Link video wajib LPJ Bankeu: Dayeuh Pajajaran dan Infrastruktur
 Kata kunci: video lpj, link video, dayeuh pajajaran, video infrastruktur, simpan link video, minimal 3 link, youtube, video wajib
 Untuk: desa
+Tautan: /desa/bankeu
 Mulai TA 2026, sebelum mengunggah LPJ desa wajib mengisi link video di tab LPJ:
 - Video Dayeuh Pajajaran: minimal 3, maksimal 10 link.
 - Video Infrastruktur: minimal 3, maksimal 10 link.
@@ -238,6 +255,7 @@ Pastikan video bisa dibuka (tidak dikunci privat). Bagian video tidak berlaku un
 ## Bukti STS pengembalian dana pada LPJ Bankeu
 Kata kunci: sts, surat tanda setor, pengembalian dana, sisa dana, kas daerah, setor, bukti setor, nominal disetor, tanggal setor
 Untuk: desa
+Tautan: /desa/bankeu
 Di tab LPJ TA 2026 ada bagian "Bukti STS Pengembalian Dana" (Opsional). Isi bila ada sisa dana Bantuan Keuangan yang dikembalikan ke Kas Daerah:
 1. Isi "Nominal disetor" (angka rupiah lebih dari 0) dan "Tanggal setor".
 2. Pilih berkas bukti STS (PDF, maksimal 10 MB), lalu unggah. Bukti bisa dihapus bila salah ("Hapus bukti STS?").
@@ -248,6 +266,7 @@ Tidak mengunggah STS tidak menghalangi LPJ.
 ## LPJ ditolak atau perlu revisi, apa yang harus dilakukan?
 Kata kunci: lpj ditolak, lpj revisi, perbaiki lpj, catatan lpj, kenapa lpj ditolak, status lpj, upload ulang lpj, lpj disetujui
 Untuk: desa
+Tautan: /desa/bankeu
 Buka tab LPJ (atau menu LPJ Bantuan Provinsi). Pada berkas LPJ tampil status dan catatan dari DPMD (wajib diisi DPMD saat menolak atau meminta revisi). "Ditolak" dan "Perlu Revisi" artinya berkas harus diperbaiki: hapus berkas lama (bila masih diizinkan) dan unggah berkas baru yang sudah diperbaiki sesuai catatan, lalu tunggu "Menunggu Verifikasi" berubah jadi "Disetujui".
 Bila ada percakapan revisi, balas lewat menu Pesan. LPJ "Disetujui" terkunci dan tidak bisa dihapus.
 Pesan DPMD saat menolak: "Catatan wajib diisi untuk penolakan atau revisi".
@@ -268,6 +287,7 @@ Menurut kode, backend menyediakan unggah LPJ Bankeu Perubahan (PDF, maksimal 100
 ## LPJ Bantuan Provinsi: cara mengunggah
 Kata kunci: lpj bantuan provinsi, bantuan provinsi, bankeu provinsi, upload lpj provinsi, menu lpj bantuan provinsi, banprov, lpj provinsi, bantuan keuangan provinsi, laporan bantuan provinsi, unggah lpj provinsi
 Untuk: desa
+Tautan: /desa/bantuan-provinsi-lpj
 Menu "LPJ Bantuan Provinsi" (bagian Bantuan Keuangan di sidebar). Muncul bila akun punya izin "LPJ Bantuan Provinsi".
 1. Pilih berkas PDF (maksimal 100 MB per file, hingga 10 file).
 2. Isi catatan bila perlu, tekan "Upload ... LPJ".
@@ -287,6 +307,7 @@ Aplikasi ini tidak memiliki fitur unggah LPJ untuk ADD maupun DD. LPJ yang terse
 ## Bagaimana cara login ke aplikasi DPMD?
 Kata kunci: login, masuk, cara masuk, tidak bisa login, password salah, email atau nipd, terlalu banyak percobaan login, ingat saya, akun terkunci
 Untuk: semua
+Tautan: /login
 1. Buka dpmd.bogorkab.go.id lalu halaman Masuk.
 2. Isi kolom "Email atau NIPD" dan "Password", tekan "Masuk". Perangkat desa memakai NIPD; akun lain memakai email. Centang "Ingat saya" hanya mengisi ulang email di peramban biasa.
 3. Karena semua akun wajib verifikasi 2 langkah, setelah sandi benar akan diminta kode 6 digit (lihat topik 2FA).
@@ -335,6 +356,7 @@ Setelah sandi disetel ulang ke sandi bawaan, saat login akan muncul "Ganti Passw
 ## Admin Desa: cara membuat dan mengatur akun operator desa
 Kata kunci: admin desa, manajemen akun, buat akun operator, tambah operator, izin akses fitur, nonaktifkan akun, akun desa, hak akses, operator desa
 Untuk: desa
+Tautan: /admin-desa/akun
 Akun Admin Desa mengelola akun tingkat desa lewat menu "Manajemen Akun" (/admin-desa/akun):
 1. Tekan tombol tambah akun. Isi Nama (nama asli, bukan "Admin Desa ..."), Email, Password (minimal 6 karakter), bagian/jabatan, dan nomor HP.
 2. Centang izin fitur yang boleh dipakai operator: Profil Desa, Produk Hukum, BUMDes, Kelembagaan, Aparatur Desa, Bantuan Keuangan, Bankeu Perubahan, LPJ Bantuan Provinsi, Kerja Sama Desa, Pesan.
@@ -354,6 +376,7 @@ Solusi: minta Admin Desa membuka Manajemen Akun dan mencentang izin yang dibutuh
 ## Aparatur desa: cara menambah dan memperbarui data perangkat desa
 Kata kunci: aparatur desa, perangkat desa, tambah aparatur, kades, sekdes, kaur, kadus, nik, pas foto, ktp, sk pengangkatan, verifikasi aparatur, dapur desa
 Untuk: desa
+Tautan: /desa/aparatur-desa
 Menu "Aparatur Desa" (bagian Data Desa).
 1. Tekan "Tambah Aparatur" (atau "Tambah Manual").
 2. Isi biodata: nama lengkap, NIK (16 digit sesuai KTP), nomor WhatsApp (contoh 081234567890), tempat dan tanggal lahir, jenis kelamin, jabatan (pilih dari daftar; jabatan Kadus perlu nomor dusun, mis. "Kadus I"), SK pengangkatan, dan seterusnya.
@@ -375,6 +398,7 @@ Bila pesan "NIPD belum diterbitkan" muncul saat presensi, berarti verifikasi bel
 ## Presensi perangkat desa: cara login dengan NIPD dan memasang aplikasi (PWA)
 Kata kunci: presensi perangkat desa, absen kades, absen perangkat, login nipd, pwa, pasang aplikasi, install aplikasi dpmd, absen di hp, tambah ke layar utama
 Untuk: desa
+Tautan: /presensi-desa
 Presensi perangkat desa hanya lewat aplikasi (PWA) di HP, tidak bisa lewat laptop/PC.
 1. Buka alamat dpmd.bogorkab.go.id di HP (Chrome untuk Android, Safari untuk iPhone). Di laptop, halaman menampilkan QR untuk dipindai dengan HP.
 2. Pasang aplikasi: Android tekan "Install" atau menu Instal aplikasi/Tambahkan ke layar utama; iPhone tekan Bagikan lalu "Tambah ke Layar Utama".
@@ -419,6 +443,7 @@ Pesan server: "Field wajib: nama_kegiatan, nomor_sp, tanggal_mulai, tanggal_sele
 ## Kelembagaan desa: RW, RT, Posyandu, LPM, PKK, Karang Taruna, Satlinmas
 Kata kunci: kelembagaan, rw, rt, posyandu, lpm, pkk, karang taruna, satlinmas, bentuk lembaga, tambah rw, tambah rt, lembaga lainnya, sk pembentukan
 Untuk: desa
+Tautan: /desa/kelembagaan
 Menu "Kelembagaan" (Data Desa) menampilkan kartu RW, RT, Posyandu, Karang Taruna, LPM, PKK, Satlinmas, dan Lembaga Lainnya.
 - RW, RT, Posyandu: buka daftarnya lalu tambah data (RT bisa ditambah langsung dari RW).
 - Karang Taruna, LPM, PKK, Satlinmas: satu per desa (Lembaga Lainnya boleh lebih dari satu, tombol "Tambah Lembaga Lainnya"); tekan "Bentuk ...", baca "Ketentuan pembentukan", pilih Perdes atau Perkades yang masih berlaku sebagai dasar hukum, lalu "Oke, Bentuk". Unggah dulu dokumennya di menu Produk Hukum bila belum ada.
@@ -430,6 +455,7 @@ Pesan: "Nama lembaga wajib diisi", "Produk hukum wajib dipilih untuk membuat lem
 ## Status verifikasi kelembagaan dan cara mengajukan ulang bila ditolak
 Kata kunci: verifikasi kelembagaan, ditolak, menunggu verifikasi, terverifikasi, ajukan ulang verifikasi, sk belum terhubung, belum ada pengurus, catatan verifikator
 Untuk: desa
+Tautan: /desa/kelembagaan
 Status lembaga dan pengurus: Menunggu verifikasi, Terverifikasi, atau Ditolak. Keterangan tambahan: "SK belum terhubung" dan "Belum ada pengurus" artinya lengkapi dahulu SK dan pengurus.
 Verifikasi dilakukan verifikator Bidang PMD DPMD. Bila Ditolak, buka lembaga/pengurus tersebut, baca catatan (daftar alasan dan keterangan), perbaiki datanya, lalu tekan Ajukan Ulang Verifikasi dan konfirmasi "Ya, Ajukan Ulang". Status kembali "Menunggu verifikasi".
 Pesan: "Hanya ... dengan status "ditolak" yang dapat diajukan ulang". Peringatan lembaga/pengurus ditolak juga muncul di Dashboard desa.
@@ -439,6 +465,7 @@ Perubahan produk hukum yang sudah dipakai data terverifikasi tidak bisa menggant
 ## BUMDes: cara mengisi data BUM Desa dan mengunggah dokumen
 Kata kunci: bumdes, bum desa, data bumdes, upload dokumen bumdes, profil bumdes, anggaran dasar, art, program kerja, laporan keuangan bumdes, nib, badan hukum
 Untuk: desa
+Tautan: /desa/bumdes
 Menu "BUMDES" (Data Desa). Satu desa satu data BUMDes (kelurahan tidak dapat memiliki BUM Desa: "Kelurahan tidak dapat memiliki BUM Desa").
 1. Isi identitas: Nama BUMDes (wajib "Nama BUMDes harus diisi"), status Aktif/Tidak Aktif, tahun pendirian, NIB, badan hukum, dan seterusnya.
 2. Pilih dokumen dasar hukum Perdes dan SK dari daftar Produk Hukum desa (unggah dulu di menu Produk Hukum; bila belum ada muncul "Pastikan Anda sudah mengupload Perdes dan SK di menu Produk Hukum").
@@ -456,6 +483,7 @@ Dari kode yang berjalan saat ini tidak ditemukan menu atau halaman khusus BUM De
 ## Produk hukum desa: mengunggah Perdes, Perkades, dan SK
 Kata kunci: produk hukum, perdes, perkades, sk kades, sk camat, unggah perdes, tambah produk hukum, status berlaku dicabut, nomor tahun, file pdf
 Untuk: desa
+Tautan: /desa/produk-hukum
 Menu "Produk Hukum" (Data Desa) memuat Perdes, Perkades, SK Kades, dan SK Camat.
 1. Tekan "Tambah Produk Hukum".
 2. Isi semua isian wajib: judul, nomor, tahun, jenis (Peraturan Desa, Peraturan Kepala Desa, Keputusan Kepala Desa, Keputusan Camat), tempat penetapan, tanggal penetapan, status peraturan.
@@ -467,6 +495,7 @@ Pesan: "Semua field wajib harus diisi", "File PDF harus diupload", "File harus b
 ## Kerja Sama Desa: Perdes payung dan mencatat kerja sama
 Kata kunci: kerja sama desa, kerjasama, perdes kerja sama, antar desa, pihak ketiga, mou, permakades, sk bkd, mitra, perjanjian kerja sama
 Untuk: desa
+Tautan: /desa/kerjasama
 Menu "Kerja Sama Desa" (Data Desa).
 1. Pertama, daftarkan Perdes payung kerja sama (sekali saja): tekan "Unggah Perdes", isi nomor, tahun, tanggal penetapan, pilih berkas PDF (maks 10 MB). Bila Perdes sudah ada di Produk Hukum, cukup tautkan. Tanpa Perdes, status tertulis "Perdes belum ada".
 2. Lalu tambah kerja sama: pilih jenis (Antar Desa atau Pihak Ketiga), bidang (Penyelenggaraan Pemerintahan, Pelaksanaan Pembangunan, Pembinaan Kemasyarakatan, Pemberdayaan Masyarakat), mitra, tahun, tanggal mulai dan selesai.
@@ -477,6 +506,7 @@ Pesan: "Mitra kerja sama wajib diisi", "Jenis kerja sama wajib dipilih", "Bidang
 ## Profil desa: mengisi data desa dan titik kantor
 Kata kunci: profil desa, data desa, titik kantor desa, koordinat, latitude longitude, foto kantor desa, sejarah desa, potensi desa, jumlah penduduk, peta
 Untuk: desa
+Tautan: /desa/profil-desa
 Menu "Profil Desa" (Data Desa). Isi informasi dasar, kontak dan jejak digital, wilayah dan demografi (jumlah penduduk, luas wilayah, jarak ke kecamatan), sejarah desa, potensi desa, lalu tentukan lokasi kantor desa dengan mengklik peta (Latitude dan Longitude terisi) dan unggah foto kantor (JPG/PNG maksimal 2 MB).
 Tekan "Simpan Perubahan"; "Batal dan Kembali" untuk membatalkan. Penanda Kelengkapan menunjukkan persentase data terisi.
 Titik kantor penting: dipakai presensi perangkat desa untuk memeriksa jarak. Tanpa titik kantor muncul "Koordinat kantor desa belum diisi".
@@ -531,12 +561,14 @@ Desa tidak punya fitur ekspor rekap Excel massal; ekspor BUMDes dan kelembagaan 
 ## Dashboard desa: apa saja yang tampil dan peringatan di dalamnya?
 Kata kunci: dashboard desa, beranda desa, kelengkapan data, perlu aksi, peringatan, ringkasan, status modul, lengkapi profil desa, realisasi
 Untuk: desa
+Tautan: /desa/dashboard
 Dashboard (selalu tersedia) menampilkan: kelengkapan profil, ringkasan tiap modul yang diizinkan (Profil Desa, Produk Hukum, Aparatur Desa, Kelembagaan, BUMDes, Bantuan Keuangan, dst.) dengan lencana seperti "Perlu aksi", "Terpantau", "Siap diajukan", "Belum ada"; daftar "yang perlu dikerjakan" (mis. "Lengkapi profil desa", "Tindak lanjuti proposal Bankeu", "Input aparatur desa"), peringatan "Verifikasi ditolak" dari Bidang PMD beserta catatannya, dan kartu Realisasi Keuangan 2025. Akun yang hanya memegang BUMDes melihat Katalog Produk BUMDes sebagai berandanya.
 <!-- sumber: fe/src/pages/desa/DesaDashboardPage.jsx -->
 
 ## Surat Pengantar atau Surat Permohonan ditolak Kecamatan, apa yang harus dilakukan?
 Kata kunci: surat ditolak kecamatan, surat pengantar ditolak, surat permohonan ditolak, upload ulang surat, review surat, catatan kecamatan, surat hilang, surat desa ditolak, surat dihapus sistem, kirim ulang surat
 Untuk: desa
+Tautan: /desa/bankeu
 Kecamatan me-review kedua surat desa dengan tombol "Setujui Surat Desa?" atau "Tolak Surat Desa?" (catatan wajib bila ditolak). Pada tab Pengajuan atau Tracking status surat tampil: Menunggu Review Kecamatan, Surat Disetujui Kecamatan, atau Surat Ditolak Kecamatan beserta catatan.
 Bila ditolak, sistem menghapus kedua berkas surat sehingga desa wajib mengunggah ulang keduanya (Surat Pengantar dan Surat Permohonan, PDF maksimal 5 MB), lalu mengirim lagi ke Kecamatan ("Kirim Surat ke Kecamatan?" lalu "Ya, Kirim Surat"). Status review kembali ke Menunggu.
 Pesan: "Surat sudah dikirim ke Kecamatan" (sudah terkirim, tunggu review), "Belum ada surat yang diupload", "Surat Pengantar dan Surat Permohonan harus diupload terlebih dahulu". Surat yang sudah di-review ("Surat sudah di-approved sebelumnya") tidak bisa direview dua kali oleh Kecamatan.

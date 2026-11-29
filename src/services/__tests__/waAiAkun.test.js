@@ -406,3 +406,27 @@ test('uraiAlur + panduanAplikasi: dokumen alur per aplikasi, komentar sumber dib
 	expect(await akun.panduanAplikasi('cara daftar kta', false, 'astadesa')).toMatch(/Tidak ada panduan yang cocok/);
 	akun._aturAlur(null);
 });
+
+test('uraiAlur membaca Tautan; panduanAplikasi menyusun tautan lengkap per aplikasi', async () => {
+	const md = ['## Ajukan KTA', 'Kata kunci: kta, ajukan kta', 'Untuk: anggota', 'Tautan: /kta/ajukan', 'Pilih menu KTA > Ajukan.'].join('\n');
+	const bagian = akun.uraiAlur(md, 'forbasi');
+	expect(bagian[0].action_url).toBe('/kta/ajukan');
+	expect(bagian[0].answer).toBe('Pilih menu KTA > Ajukan.');
+	akun._aturAlur(bagian);
+	expect(await akun.panduanAplikasi('cara ajukan kta', false, 'forbasi')).toContain('Tautan: https://forbasi.or.id/kta/ajukan');
+	akun._aturAlur(null);
+});
+
+test('catatTakTerjawab: tanpa chatId tidak menyentuh DB; dengan chatId aplikasi dinormalkan', async () => {
+	jalankan.mockClear();
+	await akun.catatTakTerjawab({ aplikasi: 'dpmd', pertanyaan: 'cara x', chatId: null });
+	expect(jalankan).not.toHaveBeenCalled();
+	await akun.catatTakTerjawab({ aplikasi: 'xyz', pertanyaan: ' cara x ', chatId: '628@c.us', nama: 'Budi' });
+	expect(jalankan).toHaveBeenCalledTimes(1);
+	expect(jalankan.mock.calls[0][0]).toContain('wa_ai_tak_terjawab');
+	expect(jalankan.mock.calls[0][1].slice(0, 4)).toEqual(['dpmd', 'cara x', '628@c.us', 'Budi']);
+});
+
+test('selesaiTakTerjawab menolak ID tidak valid', async () => {
+	await expect(akun.selesaiTakTerjawab('abc')).rejects.toMatchObject({ status: 400 });
+});

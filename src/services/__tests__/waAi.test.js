@@ -662,6 +662,9 @@ jest.mock('../waAiAkun.service', () => ({
 	tanyaWilayah: jest.fn(async () => 'Desa Pakansari: 2 usulan bankeu, 1 diverifikasi.'),
 	siapCepat: jest.fn(async () => null),
 	jawabCepat: jest.fn(async () => null),
+	PANDUAN_KOSONG: 'Tidak ada panduan yang cocok.',
+	panduanAplikasi: jest.fn(async () => 'Tidak ada panduan yang cocok. Jangan mengarang.'),
+	catatTakTerjawab: jest.fn(async () => {}),
 }));
 const akunWa = require('../waAiAkun.service');
 
@@ -739,6 +742,21 @@ test('alat: model meminta alat terus-menerus → putaran terakhir tanpa alat, te
 	expect(p).toHaveLength(4);
 	expect(p[3].tools).toBeUndefined();
 	expect(JSON.parse(kirim()[0][1].body).text).toBe('Sudah dicatat.');
+});
+
+test('alat: panduan_aplikasi kosong → pertanyaan dicatat; ada panduan → tidak', async () => {
+	akunWa.catatTakTerjawab.mockClear();
+	putaranLLM([panggil('panduan_aplikasi', { pertanyaan: 'cara cetak lisensi wasit', aplikasi: 'forbasi' }), { content: 'Saya cek dulu ya.' }]);
+	await waAi.terima(masuk('628666@c.us', 'cara cetak lisensi wasit?'));
+	await maju(11);
+	expect(akunWa.catatTakTerjawab).toHaveBeenCalledWith(expect.objectContaining({ aplikasi: 'forbasi', pertanyaan: 'cara cetak lisensi wasit', chatId: '628666@c.us' }));
+
+	akunWa.catatTakTerjawab.mockClear();
+	akunWa.panduanAplikasi.mockResolvedValueOnce('Kandidat panduan FORBASI. Panduan (alur aplikasi): Mendaftar KTA');
+	putaranLLM([panggil('panduan_aplikasi', { pertanyaan: 'cara daftar kta', aplikasi: 'forbasi' }), { content: 'Begini caranya.' }]);
+	await waAi.terima(masuk('628667@c.us', 'cara daftar kta?'));
+	await maju(11);
+	expect(akunWa.catatTakTerjawab).not.toHaveBeenCalled();
 });
 
 test('alat: nama alat asing tidak dijalankan', async () => {

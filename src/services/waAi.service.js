@@ -500,7 +500,12 @@ const susunAlat = async (chatId, s, kontak, pesan = []) => {
 			pertanyaan: { type: 'string', description: 'Pertanyaan pengirim, kalimat lengkap' },
 			aplikasi: { type: 'string', enum: ['dpmd', 'forbasi', 'astadesa'], description: 'Aplikasi yang ditanyakan' },
 		}, ['pertanyaan', 'aplikasi'],
-		({ pertanyaan, aplikasi }) => akunWa.panduanAplikasi(pertanyaan, Boolean(pelaku || wilayah), aplikasi));
+		async ({ pertanyaan, aplikasi }) => {
+			const hasil = await akunWa.panduanAplikasi(pertanyaan, Boolean(pelaku || wilayah), aplikasi);
+			// Bahan menambah dokumen alur; uji mutu (tanpa chatId) tidak dicatat.
+			if (s.chatId && hasil.startsWith(akunWa.PANDUAN_KOSONG)) akunWa.catatTakTerjawab({ aplikasi, pertanyaan, chatId: s.chatId, nama: kontak?.nama });
+			return hasil;
+		});
 
 	// ASTA DESA mengikuti aturan aplikasinya (internal DPMD); akun desa/kecamatan hanya wilayahnya sendiri.
 	const cakupanAsta = pelaku ? {}
@@ -1017,6 +1022,8 @@ const pulihkanJadwal = async () => {
 const bersihkan = async () => {
 	await jalankan(`DELETE FROM wa_ai_chat WHERE diperbarui < NOW() - INTERVAL '${SIMPAN_HARI} days' AND jadwal_balas IS NULL`);
 	await jalankan(`DELETE FROM wa_ai_jejak WHERE waktu < NOW() - INTERVAL '${SIMPAN_HARI} days'`);
+	// Pertanyaan tanpa panduan: cukup 90 hari sebagai bahan menulis dokumen alur.
+	await jalankan("DELETE FROM wa_ai_tak_terjawab WHERE waktu < NOW() - INTERVAL '90 days'");
 };
 
 // --- Ringkasan harian ke chat nomor sendiri (19.00 WIB) ---
