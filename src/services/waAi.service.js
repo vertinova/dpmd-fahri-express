@@ -413,12 +413,25 @@ const keLLM = (riwayat, antre, s = null) => {
 
 const MAKS_PUTARAN_ALAT = 3;
 
+// Aplikasi akun harus disebut pengirim sendiri: model tak boleh menebaknya dari percakapan lain (DPMD/FORBASI/ASTA DESA tertukar).
+const KATA_APLIKASI = {
+	dpmd: /\b(dpmd|bankeu|spked)\b/i,
+	forbasi: /\b(forbasi|kta|kejurnas|kejurda)\b/i,
+	astadesa: /\b(asta\s*desa|asta|sensus)\b/i,
+};
+const aplikasiDisebut = (sistem, pesan) => KATA_APLIKASI[sistem]?.test(pesan
+	.filter((m) => m.role === 'user').slice(-4)
+	// Lipatan keLLM berisi tulisan nomor ini sendiri, bukan ucapan pengirim.
+	.map((m) => String(m.content || '').replace(/^\(Sebelumnya nomor ini menulis: "[\s\S]*?"\)\n/, ''))
+	.join('\n')) || false;
+
 /**
  * Alat yang boleh dipakai model untuk satu pengirim. Data DPMD hanya bila nomor WA cocok
  * dengan tepat satu akun DPMD yang boleh memakai Gema; data FORBASI diputuskan FORBASI sendiri
  * (data pribadi hanya bila nomor terdaftar di akunnya). Reset sandi hanya DICATAT.
  */
-const susunAlat = async (chatId, s, kontak) => {
+
+const susunAlat = async (chatId, s, kontak, pesan = []) => {
 	const nomor = s.nomor || '';
 	const definisi = [];
 	const peta = {};
@@ -456,9 +469,13 @@ const susunAlat = async (chatId, s, kontak) => {
 			{ pertanyaan: { type: 'string', description: 'Pertanyaan pengirim tentang FORBASI' } }, ['pertanyaan'],
 			({ pertanyaan }) => akunWa.tanyaForbasi(pertanyaan, nomor));
 	}
-	tambah('catat_permintaan_reset_sandi', 'Catat permintaan pengirim agar sandi akunnya disetel ulang. Panggil hanya bila pengirim jelas lupa sandi/minta reset DAN sudah menyebut sistemnya (dpmd atau forbasi) serta nama akun, email, atau username-nya. Sandi TIDAK langsung berubah; admin meninjau dulu.',
-		{ sistem: { type: 'string', enum: ['dpmd', 'forbasi'] }, akun: { type: 'string', description: 'Nama akun, email, atau username yang disebut pengirim' } }, ['sistem', 'akun'],
-		({ sistem, akun }) => akunWa.catatPermintaan({ sistem, kata: akun, nomor, jid: s.chatId, namaWa: kontak?.nama }));
+	tambah('catat_permintaan_reset_sandi', 'Catat permintaan pengirim agar sandi akunnya disetel ulang. Panggil hanya bila pengirim jelas lupa sandi/minta reset DAN sudah menyebut sendiri aplikasinya (dpmd, forbasi, atau astadesa) serta nama akun, email, atau username-nya. Sandi TIDAK langsung berubah; admin meninjau dulu.',
+		{ sistem: { type: 'string', enum: ['dpmd', 'forbasi', 'astadesa'] }, akun: { type: 'string', description: 'Nama akun, email, atau username yang disebut pengirim' } }, ['sistem', 'akun'],
+		({ sistem, akun }) => {
+			if (!aplikasiDisebut(sistem, pesan)) return 'TIDAK dicatat: pengirim belum menyebut sendiri aplikasinya. Jangan menebak; tanyakan dulu "akunnya di aplikasi apa: DPMD, FORBASI, atau ASTA DESA?", lalu panggil lagi setelah ia menjawab.';
+			if (sistem === 'astadesa') return 'TIDAK dicatat: sandi ASTA DESA hanya bisa direset super admin ASTA DESA. Katakan permintaannya diteruskan ke admin, lalu panggil teruskan_ke_pemilik.';
+			return akunWa.catatPermintaan({ sistem, kata: akun, nomor, jid: s.chatId, namaWa: kontak?.nama });
+		});
 
 	tambah('teruskan_ke_pemilik', 'Teruskan percakapan ke pemilik nomor (ia mendapat notifikasi). Panggil bila kamu ragu, jawabannya butuh keputusan atau data yang tidak ada di alat, atau pengirim minta bicara langsung dengan pemilik. Setelah itu balas singkat bahwa pertanyaannya diteruskan dan akan dibalas langsung.',
 		{ ringkasan: { type: 'string', description: 'Ringkasan masalah pengirim dalam satu kalimat' } }, ['ringkasan'],
@@ -478,15 +495,28 @@ const susunAlat = async (chatId, s, kontak) => {
 		{ desa: { type: 'string', description: 'Nama desa' }, kecamatan: { type: 'string', description: 'Nama kecamatan bila disebut' } }, ['desa'],
 		(args) => akunWa.kontakAdminDesa(args));
 
-	tambah('panduan_aplikasi', 'Langkah resmi memakai aplikasi DPMD (pengajuan & LPJ Bantuan Keuangan, BUMDes, aparatur, produk hukum, presensi, akun, dll.) dari FAQ helpdesk DPMD. Panggil untuk pertanyaan "bagaimana caranya", "di menu mana", "kenapa tidak bisa ..." tentang aplikasi DPMD.',
-		{ pertanyaan: { type: 'string', description: 'Pertanyaan pengirim, kalimat lengkap' } }, ['pertanyaan'],
-		({ pertanyaan }) => akunWa.panduanAplikasi(pertanyaan, Boolean(pelaku || wilayah)));
+	tambah('panduan_aplikasi', 'Alur & langkah resmi memakai tiga aplikasi: dpmd (Sistem Informasi DPMD: Bantuan Keuangan, LPJ, aparatur, BUMDes, produk hukum, presensi, akun/2FA, dll.), forbasi (KTA, klub, kejurda/kejurnas, lisensi, akun), astadesa (ASTA DESA/Sensus Desa Presisi: pendataan keluarga, kuesioner, foto & titik rumah, akun petugas, dasbor). Panggil untuk pertanyaan "bagaimana caranya", "di menu mana", "kenapa ditolak/tidak bisa", "statusnya artinya apa".',
+		{
+			pertanyaan: { type: 'string', description: 'Pertanyaan pengirim, kalimat lengkap' },
+			aplikasi: { type: 'string', enum: ['dpmd', 'forbasi', 'astadesa'], description: 'Aplikasi yang ditanyakan' },
+		}, ['pertanyaan', 'aplikasi'],
+		({ pertanyaan, aplikasi }) => akunWa.panduanAplikasi(pertanyaan, Boolean(pelaku || wilayah), aplikasi));
+
+	// ASTA DESA mengikuti aturan aplikasinya (internal DPMD); akun desa/kecamatan hanya wilayahnya sendiri.
+	const cakupanAsta = pelaku ? {}
+		: wilayah?.desa ? { kecamatan: wilayah.kecamatan?.nama, desa: wilayah.desa.nama }
+			: wilayah ? { kecamatan: wilayah.kecamatan.nama } : null;
+	if (cakupanAsta && akunWa.astaSiap()) {
+		tambah('data_asta_desa', `Angka pendataan ASTA DESA (Sensus Desa Presisi): jumlah keluarga & jiwa terdata, pendataan 7 hari terakhir, status data; per desa, per kecamatan, atau se-kabupaten.${cakupanAsta.kecamatan ? ` Akun ini hanya boleh ${cakupanAsta.desa ? `Desa ${cakupanAsta.desa}` : `Kecamatan ${cakupanAsta.kecamatan}`}.` : ''} Hanya angka agregat, tanpa data pribadi.`,
+			{ kecamatan: { type: 'string', description: 'Nama kecamatan bila disebut' }, desa: { type: 'string', description: 'Nama desa bila disebut' } }, [],
+			(args) => akunWa.tanyaAsta(args, cakupanAsta));
+	}
 
 	if (s.catatan) catatan.unshift(`Catatan tentang lawan bicara dari percakapan sebelumnya: ${s.catatan}`);
 	catatan.push('Ingatan: bila tahu hal baru yang berguna tentang lawan bicara (desa, jabatan, masalahnya), panggil ingat_tentang_kontak. Ragu atau tidak bisa menjawab dengan yakin: panggil teruskan_ke_pemilik, jangan mengarang.');
 	catatan.push('Alat: pakai data_dpmd/data_forbasi untuk pertanyaan data dan sampaikan hasilnya ringkas dengan bahasa chat; jangan menambah angka atau status yang tidak ada di hasil alat. Bila alat gagal atau tidak tersedia, katakan nanti dicek dan dibalas langsung.');
-	catatan.push('Cara memakai aplikasi DPMD: panggil panduan_aplikasi, lalu sampaikan langkahnya berurutan sesuai panduan (boleh diringkas, jangan menambah atau mengubah langkah) beserta tautannya. Bila tidak ada panduan yang cocok, jangan mengarang langkah: panggil teruskan_ke_pemilik.');
-	catatan.push('Lupa sandi: tanyakan sistemnya (DPMD atau FORBASI) dan nama akun/email/username bila belum disebut, lalu panggil catat_permintaan_reset_sandi. Sampaikan admin akan memeriksa dan sandi baru dikirim lewat chat ini. Jangan pernah menyebut, menebak, atau mengarang sandi.');
+	catatan.push('Cara memakai aplikasi DPMD, FORBASI, atau ASTA DESA (alur, menu, syarat, arti status, pesan galat): panggil panduan_aplikasi dengan aplikasi yang sesuai (tanya balik bila tidak jelas aplikasinya), lalu sampaikan langkahnya berurutan sesuai panduan (boleh diringkas, jangan menambah atau mengubah langkah) beserta tautannya. Bila tidak ada panduan yang cocok, jangan mengarang langkah: panggil teruskan_ke_pemilik. Angka pendataan ASTA DESA hanya dari data_asta_desa.');
+	catatan.push('Lupa sandi atau masalah akun (tidak bisa masuk, akun terkunci, belum punya akun): bila pengirim belum menyebut sendiri aplikasinya, SELALU tanyakan dulu "akunnya di aplikasi apa: DPMD, FORBASI, atau ASTA DESA?" — jangan menebak dari obrolan lain, siapa pengirimnya, atau hasil alat. Lalu tanyakan nama akun/email/username bila belum disebut, kemudian panggil catat_permintaan_reset_sandi. Sampaikan admin akan memeriksa dan sandi baru dikirim lewat chat ini. Jangan pernah menyebut, menebak, atau mengarang sandi.');
 	catatan.push('Akun DPMD tingkat desa (perangkat desa, staf desa, atau orang yang belum punya akun untuk fitur desa tertentu): reset sandi dan pembuatan akun diurus admin desa dari desa itu. Tanyakan nama desanya bila belum jelas, panggil kontak_admin_desa, lalu sebutkan nama dan nomor WhatsApp admin desa itu apa adanya agar pengirim bisa menghubunginya. Bila catat_permintaan_reset_sandi menjawab "TIDAK dicatat", ikuti arahan admin desa di jawabannya.');
 	return { definisi, peta, catatan: catatan.join('\n') };
 };
@@ -662,7 +692,7 @@ const kirimBalasan = async (chatId, s) => {
 			if (jawaban) ket = 'jalur cepat: data aplikasi tanpa LLM';
 		}
 		if (!jawaban) try {
-			jawaban = await tanyaLLM(pesan, cfg.persona, kontak, await susunAlat(chatId, s, kontak));
+			jawaban = await tanyaLLM(pesan, cfg.persona, kontak, await susunAlat(chatId, s, kontak, pesan));
 		} catch (e) {
 			if (!cfg.balasan_cadangan && !alih) {
 				catat('gagal', chatId, { nama, alasan: e.message });

@@ -200,7 +200,42 @@ const keluargaDesa = async (kecamatan, desa, kolom = null) => {
   return r.rows;
 };
 
+/**
+ * Rekap per desa untuk WhatsApp AI: jumlah keluarga & jiwa, ditambah pendataan
+ * 7 hari terakhir, tanggal terakhir, dan sebaran status bila kolomnya boleh
+ * dibaca role ini. Hanya angka — tanpa nama, NIK, atau alamat.
+ */
+const rekapWilayah = async () => {
+  const kolom = await daftarKolomSensus();
+  const tgl = kolom.has('tanggal_pendataan');
+  const status = kolom.has('status');
+  const wil = `coalesce(nullif(trim(s.kecamatan), ''), 'Tidak diketahui') kec,
+               coalesce(nullif(trim(s.desa), ''), 'Tidak diketahui') desa`;
+  const [kk, jiwa, st] = await Promise.all([
+    kueri(`select ${wil}, count(*)::int keluarga
+             ${tgl ? `, count(*) filter (where s.tanggal_pendataan >= current_date - 6)::int pekan, max(s.tanggal_pendataan)::text terakhir` : ''}
+             from sensuses s where s.deleted_at is null group by 1, 2`),
+    kueri(`select ${wil}, count(*)::int jiwa
+             from sensus_anggotas a join sensuses s on s.id = a.sensus_id and s.deleted_at is null group by 1, 2`),
+    status
+      ? kueri(`select ${wil}, coalesce(nullif(trim(s.status), ''), '-') status, count(*)::int n
+                 from sensuses s where s.deleted_at is null group by 1, 2, 3`)
+      : { rows: [] },
+  ]);
+  const peta = new Map();
+  const ambil = (r) => {
+    const k = `${r.kec}\u0000${r.desa}`;
+    if (!peta.has(k)) peta.set(k, { kecamatan: r.kec, desa: r.desa, keluarga: 0, jiwa: 0, pekan: null, terakhir: null, status: {} });
+    return peta.get(k);
+  };
+  kk.rows.forEach((r) => Object.assign(ambil(r), { keluarga: r.keluarga, pekan: r.pekan ?? null, terakhir: r.terakhir ?? null }));
+  jiwa.rows.forEach((r) => { ambil(r).jiwa = r.jiwa; });
+  st.rows.forEach((r) => { ambil(r).status[r.status] = r.n; });
+  return [...peta.values()];
+};
+
 module.exports = {
+  rekapWilayah,
   aktif,
   ambilAtauMulai,
   tungguBerjalan,

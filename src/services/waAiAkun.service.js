@@ -169,29 +169,149 @@ const jawabCepat = async (nomor, teks) => {
 	return hasil && !MAKSUD_RAGU.has(hasil.maksud) ? teksChat(hasil, w) : null;
 };
 
-// --- Panduan aplikasi: FAQ helpdesk DPMD (dikelola bidang di halaman Helpdesk), pencocok sama dengan bot helpdesk ---
+// --- Panduan aplikasi: FAQ helpdesk DPMD + dokumen alur tiga aplikasi (src/pengetahuan/*.md),
+// dinilai pencocok yang sama dengan bot helpdesk ---
 
 const URL_APLIKASI = 'https://dpmd.bogorkab.go.id';
+const APLIKASI = { dpmd: 'Sistem Informasi DPMD', forbasi: 'FORBASI', astadesa: 'ASTA DESA' };
+// Langkah alur bisa panjang; tetap dibatasi agar prompt LLM CPU tidak membengkak.
+const MAKS_PANDUAN = 4000;
 
-const panduanAplikasi = async (pertanyaan, login) => {
+/** "## judul / Kata kunci: … / Untuk: … / isi" → bentuk FAQ, supaya dinilai cariFaq apa adanya. */
+const uraiAlur = (teks, aplikasi) => String(teks).replace(/<!--[\s\S]*?-->/g, '').split(/^## /m).slice(1).map((blok) => {
+	const [judul, ...baris] = blok.split('\n');
+	const ambil = (awalan) => {
+		const i = baris.findIndex((b) => b.startsWith(awalan));
+		return i < 0 ? '' : baris.splice(i, 1)[0].slice(awalan.length).trim();
+	};
+	const keywords = ambil('Kata kunci:');
+	const untuk = ambil('Untuk:');
+	return { aplikasi, jenis: 'alur aplikasi', question: judul.trim(), keywords, untuk, answer: baris.join('\n').trim() };
+}).filter((b) => b.question && b.answer);
+
+let bagianAlur = null;
+const muatAlur = () => {
+	if (!bagianAlur) {
+		const fs = require('fs');
+		const path = require('path');
+		bagianAlur = Object.keys(APLIKASI).flatMap((app) => {
+			try { return uraiAlur(fs.readFileSync(path.join(__dirname, '../pengetahuan', `${app}.md`), 'utf8'), app); } catch { return []; }
+		});
+	}
+	return bagianAlur;
+};
+const _aturAlur = (bagian) => { bagianAlur = bagian; };
+
+const panduanAplikasi = async (pertanyaan, login, aplikasi = 'dpmd') => {
 	const Helpdesk = require('./helpdesk.service');
 	const Bot = require('./helpdeskBot.service');
-	const hasil = Bot.cariFaq(String(pertanyaan).slice(0, 500), await Helpdesk.faqUntuk(login), { batas: 3 })
+	const app = APLIKASI[aplikasi] ? aplikasi : 'dpmd';
+	const sumber = [
+		...(app === 'dpmd' ? (await Helpdesk.faqUntuk(login)).map((f) => ({ ...f, jenis: 'FAQ helpdesk' })) : []),
+		...muatAlur().filter((b) => b.aplikasi === app),
+	];
+	const hasil = Bot.cariFaq(String(pertanyaan).slice(0, 500), sumber, { batas: 3 })
 		// Skor 2 = satu kata judul sama ("cara upload perdes" → "unggahan gagal"): lebih berbahaya daripada "tidak ada".
 		.filter((h) => h.skor >= 3 && h.cakupan >= 0.3);
-	const tidakAda = 'Tidak ada panduan FAQ yang cocok. Jangan mengarang langkah: katakan akan dicek, lalu panggil teruskan_ke_pemilik.';
+	const tidakAda = 'Tidak ada panduan yang cocok. Jangan mengarang langkah: katakan akan dicek, lalu panggil teruskan_ke_pemilik.';
 	if (!hasil.length) return tidakAda;
 	// Pencocok kata kunci tak membedakan program mirip (LPJ Bankeu vs LPJ Bantuan Provinsi): model yang menilai.
-	return potong([
-		`Kandidat panduan dari FAQ helpdesk DPMD. Pakai HANYA yang benar-benar menjawab pertanyaan; program/menu berbeda berarti bukan jawabannya. Bila tak satu pun cocok: ${tidakAda}`,
+	return [
+		`Kandidat panduan ${APLIKASI[app]}. Pakai HANYA yang benar-benar menjawab pertanyaan; program/menu berbeda berarti bukan jawabannya. Bila tak satu pun cocok: ${tidakAda}`,
 		...hasil.map(({ faq }) => {
 			const tautan = !faq.action_url ? null
 				: /^https?:\/\//.test(faq.action_url) ? faq.action_url
 					: `${URL_APLIKASI}${faq.action_url.startsWith('/') ? '' : '/'}${faq.action_url}`;
-			return `Panduan: ${faq.question}\n${faq.answer}${tautan ? `\nTautan: ${tautan}` : ''}`;
+			return `Panduan (${faq.jenis}${faq.untuk ? `, untuk ${faq.untuk}` : ''}): ${faq.question}\n${faq.answer}${tautan ? `\nTautan: ${tautan}` : ''}`;
 		}),
-	].join('\n\n'));
+	].join('\n\n').slice(0, MAKS_PANDUAN);
 };
+
+// --- ASTA DESA: angka agregat sensus lewat akses baca DB (astadesaDb), tanpa data pribadi ---
+
+const TTL_ASTA = 15 * 60 * 1000;
+let rekapAsta = null; // { pada, baris }
+let menghitungAsta = null;
+
+const astaSiap = () => require('./astadesaDb.service').aktif();
+
+// Satu hitungan se-kabupaten dibagi semua penanya: DB ASTA DESA tidak ditanya per pesan.
+const ambilRekapAsta = async () => {
+	if (rekapAsta && Date.now() - rekapAsta.pada < TTL_ASTA) return rekapAsta;
+	if (!menghitungAsta) {
+		menghitungAsta = require('./astadesaDb.service').rekapWilayah()
+			.then((baris) => { rekapAsta = { pada: Date.now(), baris }; return rekapAsta; })
+			.finally(() => { menghitungAsta = null; });
+	}
+	return menghitungAsta;
+};
+
+// Nama wilayah ASTA DESA ditulis bebas ("Ds. Sukamaju 1"): disamakan seperti indeks wilayah di sana.
+const normWil = (x) => String(x || '').toLowerCase().trim()
+	.replace(/^(kec\.|kecamatan\s|ds\.|desa\s|kel\.|kelurahan\s)\s*/, '')
+	.replace(/\s+satu$|\s*1$/, 'i').replace(/\s+dua$|\s*2$/, 'ii')
+	.replace(/[^a-z0-9]/g, '');
+
+const nfAsta = new Intl.NumberFormat('id-ID');
+
+const jumlahkanAsta = (baris) => baris.reduce((t, r) => {
+	t.keluarga += r.keluarga;
+	t.jiwa += r.jiwa;
+	if (r.pekan != null) t.pekan = (t.pekan || 0) + r.pekan;
+	if (r.terakhir && (!t.terakhir || r.terakhir > t.terakhir)) t.terakhir = r.terakhir;
+	for (const [s, n] of Object.entries(r.status || {})) t.status[s] = (t.status[s] || 0) + n;
+	return t;
+}, { keluarga: 0, jiwa: 0, pekan: null, terakhir: null, status: {} });
+
+// rinci=false: baris daftar ringkas, supaya ±40 kecamatan muat dalam batas hasil alat.
+const barisAsta = (label, t, rinci = true) => [
+	rinci ? `${label}: ${nfAsta.format(t.keluarga)} keluarga, ${nfAsta.format(t.jiwa)} jiwa` : `${label} ${nfAsta.format(t.keluarga)} KK/${nfAsta.format(t.jiwa)} jiwa`,
+	rinci && t.pekan != null ? `${nfAsta.format(t.pekan)} keluarga didata 7 hari terakhir` : null,
+	rinci && t.terakhir ? `pendataan terakhir ${t.terakhir}` : null,
+	rinci && Object.keys(t.status).length ? `status data: ${Object.entries(t.status).map(([s, n]) => `${s} ${nfAsta.format(n)}`).join(', ')}` : null,
+].filter(Boolean).join('; ');
+
+/**
+ * cakupan: {} = semua wilayah (pegawai DPMD); { kecamatan[, desa] } = akun wilayah, dipaksa ke miliknya.
+ * Menyebut wilayah lain dijawab penolakan jujur, bukan diam-diam data wilayahnya sendiri.
+ */
+const tanyaAsta = async ({ kecamatan, desa } = {}, cakupan = {}) => {
+	if (!astaSiap()) return 'Data ASTA DESA belum tersambung. Katakan nanti dicek dan dibalas langsung.';
+	if (cakupan.kecamatan) {
+		const nama = cakupan.desa ? `Desa ${cakupan.desa}` : `desa-desa di Kecamatan ${cakupan.kecamatan}`;
+		const lain = (kecamatan && normWil(kecamatan) !== normWil(cakupan.kecamatan)) || (cakupan.desa && desa && normWil(desa) !== normWil(cakupan.desa));
+		if (lain) return `Akun ini hanya bisa melihat data ASTA DESA ${nama}; wilayah lain tidak bisa diberikan lewat chat ini.`;
+		kecamatan = cakupan.kecamatan;
+		if (cakupan.desa) desa = cakupan.desa;
+	}
+	const { baris, pada } = await ambilRekapAsta();
+	let pilih = baris;
+	if (kecamatan) pilih = pilih.filter((r) => normWil(r.kecamatan) === normWil(kecamatan));
+	if (desa) pilih = pilih.filter((r) => normWil(r.desa) === normWil(desa));
+	const per = `(angka keluarga & jiwa yang tercatat di ASTA DESA, diperbarui ${new Date(pada).toLocaleTimeString('id-ID', { timeZone: 'Asia/Jakarta', hour: '2-digit', minute: '2-digit' })} WIB)`;
+	const sebut = [desa && `Desa ${desa}`, kecamatan && `Kecamatan ${kecamatan}`].filter(Boolean).join(' ');
+	if (!pilih.length) return `Belum ada data ASTA DESA untuk ${sebut || 'wilayah itu'}: bisa jadi belum didata atau namanya tertulis berbeda. Jangan menebak angka.`;
+
+	if (desa) {
+		// Nama desa kembar di kecamatan berbeda: minta penanya memilih.
+		if (!kecamatan && new Set(pilih.map((r) => normWil(r.kecamatan))).size > 1) {
+			return `Ada beberapa Desa ${desa}: ${pilih.map((r) => `Kecamatan ${r.kecamatan}`).join(', ')}. Tanyakan kecamatannya.`;
+		}
+		return potong([per, ...pilih.map((r) => barisAsta(`Desa ${r.desa}, Kecamatan ${r.kecamatan}`, jumlahkanAsta([r])))].join('\n'));
+	}
+	if (kecamatan) {
+		const desaUrut = [...pilih].sort((a, b) => b.keluarga - a.keluarga);
+		return potong([per, barisAsta(`Kecamatan ${pilih[0].kecamatan} (${desaUrut.length} desa)`, jumlahkanAsta(pilih)),
+			'Per desa:', ...desaUrut.map((r) => barisAsta(r.desa, jumlahkanAsta([r]), false))].join('\n'));
+	}
+	const perKec = new Map();
+	for (const r of pilih) perKec.set(r.kecamatan, [...(perKec.get(r.kecamatan) || []), r]);
+	const kecUrut = [...perKec.entries()].map(([k, rs]) => [k, jumlahkanAsta(rs)]).sort((a, b) => b[1].keluarga - a[1].keluarga);
+	return potong([per, barisAsta('Se-Kabupaten Bogor', jumlahkanAsta(pilih)), 'Per kecamatan:',
+		...kecUrut.map(([k, t]) => barisAsta(k, t, false))].join('\n'));
+};
+
+const _resetAsta = () => { rekapAsta = null; menghitungAsta = null; };
 
 // --- FORBASI (endpoint integrasi di backend FORBASI CT 111) ---
 
@@ -458,6 +578,6 @@ const tolak = async (id, pengelola, wa) => {
 };
 
 module.exports = {
-	akunDpmd, pelakuGema, tanyaDpmd, wilayahAkun, tanyaWilayah, cocokCepat, siapCepat, teksChat, jawabCepat, panduanAplikasi, forbasiSiap, tanyaForbasi, kontakAdminDesa,
+	akunDpmd, pelakuGema, tanyaDpmd, wilayahAkun, tanyaWilayah, cocokCepat, siapCepat, teksChat, jawabCepat, panduanAplikasi, uraiAlur, _aturAlur, astaSiap, tanyaAsta, normWil, _resetAsta, forbasiSiap, tanyaForbasi, kontakAdminDesa,
 	catatPermintaan, daftarPermintaan, jumlahMenunggu, kandidat, setujui, tolak, pushPengelola,
 };

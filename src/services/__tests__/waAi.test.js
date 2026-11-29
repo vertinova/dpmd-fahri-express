@@ -691,6 +691,26 @@ test('alat: nomor tanpa akun DPMD → tanpa data_dpmd; reset sandi tetap bisa di
 	expect(JSON.parse(kirim()[0][1].body).text).toBe('Baik, admin akan cek dulu ya.');
 });
 
+test('alat: reset sandi tanpa aplikasi disebut pengirim → tidak dicatat, model disuruh bertanya', async () => {
+	akunWa.catatPermintaan.mockClear();
+	akunWa.akunDpmd.mockResolvedValueOnce(null);
+	putaranLLM([panggil('catat_permintaan_reset_sandi', { sistem: 'forbasi', akun: 'budi' }), { content: 'Akunnya di aplikasi apa?' }]);
+	await waAi.terima(masuk('628112@c.us', 'saya lupa password, akun budi'));
+	await maju(11);
+	expect(akunWa.catatPermintaan).not.toHaveBeenCalled();
+	expect(panggilLLM()[1].messages.at(-1).content).toContain('belum menyebut sendiri aplikasinya');
+});
+
+test('alat: reset sandi ASTA DESA → tidak dicatat, diteruskan ke pemilik', async () => {
+	akunWa.catatPermintaan.mockClear();
+	akunWa.akunDpmd.mockResolvedValueOnce(null);
+	putaranLLM([panggil('catat_permintaan_reset_sandi', { sistem: 'astadesa', akun: 'kader01' }), { content: 'Saya teruskan ke admin ya.' }]);
+	await waAi.terima(masuk('628113@c.us', 'lupa sandi aplikasi asta desa, username kader01'));
+	await maju(11);
+	expect(akunWa.catatPermintaan).not.toHaveBeenCalled();
+	expect(panggilLLM()[1].messages.at(-1).content).toContain('super admin ASTA DESA');
+});
+
 test('alat: akun internal DPMD → data_dpmd memakai identitas akun itu', async () => {
 	const { PERAN_INTERNAL_DPMD } = require('../../config/peranDpmd');
 	akunWa.akunDpmd.mockResolvedValueOnce({ id: 77, name: 'Sekdis', email: 's@x', role: PERAN_INTERNAL_DPMD[0] });

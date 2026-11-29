@@ -306,6 +306,7 @@ jest.mock('../helpdesk.service', () => ({ faqUntuk: jest.fn() }));
 
 test('panduanAplikasi: FAQ helpdesk apa adanya + tautan; tidak cocok = larangan mengarang', async () => {
 	const Helpdesk = require('../helpdesk.service');
+	akun._aturAlur([]); // hanya FAQ di tes ini
 	Helpdesk.faqUntuk.mockResolvedValue([
 		{ id: 1, category_id: 1, question: 'Bagaimana cara mengunggah LPJ Bantuan Keuangan?', answer: '1. Buka menu Bankeu > LPJ.\n2. Isi link video.\n3. Unggah PDF.', keywords: 'upload lpj, unggah lpj', action_url: '/desa/bankeu/lpj', hits: 3 },
 		{ id: 2, category_id: 2, question: 'Cara menambah aparatur desa', answer: 'Menu Aparatur > Tambah.', keywords: 'tambah aparatur', action_url: null, hits: 1 },
@@ -313,9 +314,84 @@ test('panduanAplikasi: FAQ helpdesk apa adanya + tautan; tidak cocok = larangan 
 	const t = await akun.panduanAplikasi('gimana cara upload lpj bankeu?', true);
 	expect(Helpdesk.faqUntuk).toHaveBeenCalledWith(true);
 	expect(t).toMatch(/^Kandidat panduan .*HANYA yang benar-benar menjawab/);
-	expect(t).toContain('Panduan: Bagaimana cara mengunggah LPJ');
+	expect(t).toContain('Panduan (FAQ helpdesk): Bagaimana cara mengunggah LPJ');
 	expect(t).toContain('2. Isi link video.');
 	expect(t).toContain('Tautan: https://dpmd.bogorkab.go.id/desa/bankeu/lpj');
 	expect(t).not.toContain('aparatur');
 	expect(await akun.panduanAplikasi('harga cabai hari ini', false)).toMatch(/Jangan mengarang langkah/);
+});
+
+jest.mock('../astadesaDb.service', () => ({ aktif: jest.fn(() => true), rekapWilayah: jest.fn() }));
+
+describe('tanyaAsta (ASTA DESA)', () => {
+	const asta = require('../astadesaDb.service');
+	beforeEach(() => {
+		akun._resetAsta();
+		asta.rekapWilayah.mockReset();
+		asta.rekapWilayah.mockResolvedValue([
+			{ kecamatan: 'CIBINONG', desa: 'Ds. Sukamaju 1', keluarga: 120, jiwa: 400, pekan: 10, terakhir: '2026-11-28', status: { pending_desa: 20, terverifikasi: 100 } },
+			{ kecamatan: 'Cibinong', desa: 'Pakansari', keluarga: 300, jiwa: 1000, pekan: 0, terakhir: '2026-11-20', status: {} },
+			{ kecamatan: 'Jonggol', desa: 'Sukamaju I', keluarga: 50, jiwa: 170, pekan: 5, terakhir: '2026-11-27', status: {} },
+		]);
+	});
+
+	test('normWil menyamakan tulisan bebas', () => {
+		expect(akun.normWil('Ds. Sukamaju 1')).toBe(akun.normWil('sukamaju satu'));
+		expect(akun.normWil('Kec. Cibinong')).toBe(akun.normWil('CIBINONG'));
+	});
+
+	test('pegawai DPMD: desa kembar ditanya balik, desa+kecamatan dirinci, kecamatan & kabupaten direkap', async () => {
+		expect(await akun.tanyaAsta({ desa: 'Sukamaju I' }, {})).toMatch(/Ada beberapa Desa .*Kecamatan CIBINONG.*Kecamatan Jonggol/);
+		const d = await akun.tanyaAsta({ desa: 'sukamaju 1', kecamatan: 'cibinong' }, {});
+		expect(d).toContain('Desa Ds. Sukamaju 1, Kecamatan CIBINONG: 120 keluarga, 400 jiwa; 10 keluarga didata 7 hari terakhir; pendataan terakhir 2026-11-28; status data: pending_desa 20, terverifikasi 100');
+		const k = await akun.tanyaAsta({ kecamatan: 'Cibinong' }, {});
+		expect(k).toContain('Kecamatan CIBINONG (2 desa): 420 keluarga, 1.400 jiwa');
+		expect(k.indexOf('Pakansari')).toBeLessThan(k.indexOf('Sukamaju')); // urut keluarga terbanyak
+		const kab = await akun.tanyaAsta({}, {});
+		expect(kab).toContain('Se-Kabupaten Bogor: 470 keluarga, 1.570 jiwa');
+		expect(kab).toContain('Jonggol 50 KK/170 jiwa');
+		expect(asta.rekapWilayah).toHaveBeenCalledTimes(1); // satu hitungan dipakai bersama (cache)
+	});
+
+	test('akun desa dipaksa ke desanya; wilayah lain ditolak jujur', async () => {
+		const cak = { kecamatan: 'Cibinong', desa: 'Pakansari' };
+		expect(await akun.tanyaAsta({}, cak)).toContain('Desa Pakansari, Kecamatan Cibinong: 300 keluarga');
+		expect(await akun.tanyaAsta({ desa: 'Sukamaju 1' }, cak)).toMatch(/hanya bisa melihat data ASTA DESA Desa Pakansari/);
+		expect(await akun.tanyaAsta({ kecamatan: 'Jonggol' }, { kecamatan: 'Cibinong' })).toMatch(/hanya bisa melihat/);
+	});
+
+	test('wilayah tanpa data dan DB belum tersambung: tanpa angka karangan', async () => {
+		expect(await akun.tanyaAsta({ desa: 'Antah' }, {})).toMatch(/Belum ada data ASTA DESA untuk Desa Antah.*Jangan menebak/);
+		asta.aktif.mockReturnValueOnce(false);
+		expect(await akun.tanyaAsta({}, {})).toMatch(/belum tersambung/);
+	});
+});
+
+test('uraiAlur + panduanAplikasi: dokumen alur per aplikasi, komentar sumber dibuang, FAQ DPMD tidak ikut ke FORBASI', async () => {
+	const md = [
+		'# FORBASI', '',
+		'## Mendaftar KTA anggota',
+		'Kata kunci: kta, kartu tanda anggota, daftar kta, bikin kta',
+		'Untuk: anggota/klub',
+		'1. Masuk ke akun.', '2. Pilih menu KTA > Ajukan.', '<!-- sumber: backend/routes/kta.js -->', '',
+		'## Lupa sandi',
+		'Kata kunci: lupa sandi, password',
+		'Untuk: semua',
+		'Klik "Lupa kata sandi" di halaman masuk.',
+	].join('\n');
+	const bagian = akun.uraiAlur(md, 'forbasi');
+	expect(bagian).toHaveLength(2);
+	expect(bagian[0]).toMatchObject({ aplikasi: 'forbasi', question: 'Mendaftar KTA anggota', keywords: 'kta, kartu tanda anggota, daftar kta, bikin kta', untuk: 'anggota/klub' });
+	expect(bagian[0].answer).toBe('1. Masuk ke akun.\n2. Pilih menu KTA > Ajukan.');
+
+	const Helpdesk = require('../helpdesk.service');
+	Helpdesk.faqUntuk.mockClear();
+	akun._aturAlur(bagian);
+	const t = await akun.panduanAplikasi('gimana cara daftar kta?', false, 'forbasi');
+	expect(t).toMatch(/^Kandidat panduan FORBASI/);
+	expect(t).toContain('Panduan (alur aplikasi, untuk anggota/klub): Mendaftar KTA anggota\n1. Masuk ke akun.');
+	expect(t).not.toContain('sumber:');
+	expect(Helpdesk.faqUntuk).not.toHaveBeenCalled(); // FAQ helpdesk hanya untuk DPMD
+	expect(await akun.panduanAplikasi('cara daftar kta', false, 'astadesa')).toMatch(/Tidak ada panduan yang cocok/);
+	akun._aturAlur(null);
 });
