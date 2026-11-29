@@ -22,7 +22,8 @@ Aturan tetap:
 - Kalau ditanya langsung apakah ini bot atau AI, jawab jujur bahwa ini asisten otomatis dan pemilik nomor akan membalas sendiri nanti.
 - Riwayat percakapan juga memuat pesan yang diketik pemilik nomor sendiri. Ikuti gaya bahasa dan tingkat keakrabannya, dan jangan menanyakan ulang hal yang sudah dibahas.
 - Jangan menulis "Bapak/Ibu" dengan garis miring. Pakai "Bapak" atau "Ibu" bila jelas dari nama atau riwayat; kalau tidak jelas, sapa tanpa panggilan.
-- Kalau pesan tidak pantas kamu jawab (urusan pribadi yang harus dijawab pemilik sendiri, hal sensitif, atau kamu tidak paham maksudnya), pesan penutup yang tidak perlu dibalas (oke, siap, makasih, emoji saja), atau promosi dan siaran otomatis, tulis persis: [DIAM]`;
+- Kalau maksud pesan kurang jelas (misalnya "gimana caranya?" tanpa konteks), jangan diam: tanya balik singkat dan santai apa yang dimaksud.
+- Kalau pesan tidak pantas kamu jawab (urusan pribadi yang harus dijawab pemilik sendiri atau hal sensitif), pesan penutup yang tidak perlu dibalas (oke, siap, makasih, emoji saja), atau promosi dan siaran otomatis, tulis persis: [DIAM]`;
 
 const PERSONA_BAWAAN = `Profil pemilik nomor:
 - Mengelola sistem informasi DPMD (Dinas Pemberdayaan Masyarakat dan Desa) Kabupaten Bogor dan sistem FORBASI.
@@ -57,11 +58,11 @@ const bawaan = () => ({
 	mode: ['mati', 'uji', 'aktif'].includes(process.env.WA_AI_MODE) ? process.env.WA_AI_MODE : 'mati',
 	// Bisa berupa lid, jadi hanya digit (tanpa ubah 0 → 62).
 	nomor_uji: String(process.env.WA_AI_NOMOR_UJI || '').split(',').map(digit).filter(Boolean),
-	// Kontak tersimpan: asing = diam, semua = AI, alihkan = diberi nomor baru. Nomor asing selalu AI.
+	// Kontak tersimpan: asing = diam, semua = AI, alihkan = diberi nomor baru, keduanya = AI + nomor baru. Nomor asing selalu AI.
 	sasaran: 'asing',
 	// Daftar lama (= aturan 'diam'); halaman baru memakai `aturan`.
 	kecuali: [],
-	// { '628…': 'ai' | 'alihkan' | 'diam' } — menimpa sasaran untuk nomor itu.
+	// { '628…': 'ai' | 'alihkan' | 'keduanya' | 'diam' } — menimpa sasaran untuk nomor itu.
 	aturan: {},
 	alih_nomor: '',
 	alih_pesan: 'Halo, nomor ini sudah tidak aktif. Silakan hubungi saya di nomor baru {nomor} ya. Terima kasih 🙏',
@@ -88,7 +89,7 @@ const daftar = (v, nama, maks) => {
 
 const validasi = (input = {}) => {
 	if (!['mati', 'uji', 'aktif'].includes(input.mode)) throw galat('mode harus mati, uji, atau aktif');
-	if (!['asing', 'semua', 'alihkan'].includes(input.sasaran)) throw galat('sasaran harus asing, semua, atau alihkan');
+	if (!['asing', 'semua', 'alihkan', 'keduanya'].includes(input.sasaran)) throw galat('sasaran harus asing, semua, alihkan, atau keduanya');
 
 	const aturanMasuk = input.aturan ?? {};
 	if (typeof aturanMasuk !== 'object' || Array.isArray(aturanMasuk)) throw galat('aturan harus berupa objek nomor → tindakan');
@@ -96,7 +97,7 @@ const validasi = (input = {}) => {
 	if (entri.length > 5000) throw galat('aturan maksimal 5000 nomor');
 	const aturan = {};
 	for (const [n, aksi] of entri) {
-		if (!['ai', 'alihkan', 'diam'].includes(aksi)) throw galat(`tindakan untuk ${n} harus ai, alihkan, atau diam`);
+		if (!['ai', 'alihkan', 'keduanya', 'diam'].includes(aksi)) throw galat(`tindakan untuk ${n} harus ai, alihkan, keduanya, atau diam`);
 		const nomor = normalNomor(n);
 		if (nomor.length < 8 || nomor.length > 16) throw galat(`nomor ${n} tidak valid`);
 		aturan[nomor] = aksi;
@@ -104,7 +105,7 @@ const validasi = (input = {}) => {
 
 	const alihNomor = normalNomor(input.alih_nomor);
 	if (alihNomor && (alihNomor.length < 10 || alihNomor.length > 15)) throw galat('nomor baru tidak valid');
-	if (!alihNomor && (input.sasaran === 'alihkan' || Object.values(aturan).includes('alihkan'))) throw galat('isi nomor baru sebelum memakai pengalihan');
+	if (!alihNomor && (['alihkan', 'keduanya'].includes(input.sasaran) || Object.values(aturan).some((a) => a === 'alihkan' || a === 'keduanya'))) throw galat('isi nomor baru sebelum memakai pengalihan');
 	if (typeof input.alih_pesan !== 'string') throw galat('alih_pesan harus berupa teks');
 	const alihPesan = input.alih_pesan.trim();
 	if (alihPesan.length > 500 || !alihPesan.includes('{nomor}')) throw galat('pesan pengalihan maksimal 500 karakter dan wajib memuat {nomor}');

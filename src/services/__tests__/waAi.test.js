@@ -414,3 +414,31 @@ test('mode uji: nomor uji bisa diuji dengan aturan alihkan', async () => {
 	await maju(11);
 	expect(JSON.parse(kirim()[0][1].body).text).toContain('+62 895-3645-47298');
 });
+
+test('keduanya: jawaban AI + pesan nomor baru dalam satu kiriman, nomor baru sekali sehari', async () => {
+	Object.assign(mockCfg, alih, { sasaran: 'keduanya' });
+	isMyContact = true;
+	await waAi.terima(masuk('628111@c.us', 'gimana caranya'));
+	await maju(11);
+	expect(JSON.parse(kirim()[0][1].body).text).toBe('Jawaban AI\n\nNomor ini tidak aktif, hubungi +62 895-3645-47298');
+
+	await waAi.terima(masuk('628111@c.us', 'ok makasih infonya'));
+	await maju(2);
+	expect(JSON.parse(kirim()[1][1].body).text).toBe('Jawaban AI');
+});
+
+test('keduanya: AI memilih [DIAM] tetapi nomor baru tetap dikirim', async () => {
+	Object.assign(mockCfg, alih, { aturan: { 628111: 'keduanya' } });
+	llmIsi = '[DIAM]';
+	await waAi.terima(masuk('628111@c.us', 'oke'));
+	await maju(11);
+	expect(JSON.parse(kirim()[0][1].body).text).toBe('Nomor ini tidak aktif, hubungi +62 895-3645-47298');
+	expect(waAi.jejakTerbaru()[0].jenis).toBe('dialihkan');
+});
+
+test('jejak diam_ai mencatat sumber konteks', async () => {
+	llmIsi = '[DIAM]';
+	await waAi.terima(masuk('1@c.us', 'gimana caranya'));
+	await maju(11);
+	expect(waAi.jejakTerbaru()[0]).toMatchObject({ jenis: 'diam_ai', alasan: 'riwayat WAHA tidak tersedia, konteks memori' });
+});

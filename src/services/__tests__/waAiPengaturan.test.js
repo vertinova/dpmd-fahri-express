@@ -60,6 +60,6 @@ test('validasi pengalihan: normalisasi nomor & aturan, tolak tanpa nomor baru at
 	expect(v.aturan).toEqual({ 62812345678: 'ai' });
 	expect(() => p.validasi({ ...p.bawaan(), sasaran: 'alihkan' })).toThrow(expect.objectContaining({ status: 400 }));
 	expect(() => p.validasi({ ...p.bawaan(), aturan: { '0812345678': 'alihkan' } })).toThrow(/nomor baru/);
-	expect(() => p.validasi({ ...p.bawaan(), aturan: { '0812345678': 'x' } })).toThrow(/ai, alihkan, atau diam/);
+	expect(() => p.validasi({ ...p.bawaan(), aturan: { '0812345678': 'x' } })).toThrow(/ai, alihkan, keduanya, atau diam/);
 	expect(() => p.validasi({ ...p.bawaan(), alih_nomor: '62895364547298', alih_pesan: 'tanpa placeholder' })).toThrow(/\{nomor\}/);
 });

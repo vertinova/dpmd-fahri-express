@@ -158,7 +158,7 @@ const pemilikBaru = (s, riwayat, cfg) => {
 const formatNomor = (n) => `+${n.slice(0, 2)} ${n.slice(2, 5)}-${n.slice(5, 9)}-${n.slice(9)}`;
 
 /**
- * Tindakan untuk satu nomor: 'ai' | 'alihkan' | 'diam'.
+ * Tindakan untuk satu nomor: 'ai' | 'alihkan' | 'keduanya' (jawaban AI + pesan nomor baru) | 'diam'.
  * Aturan per nomor menang; lalu daftar kecuali lama; nomor asing → AI; kontak tersimpan → ikut `sasaran`.
  */
 const tindakan = (cfg, nomor, tersimpan) => {
@@ -166,7 +166,7 @@ const tindakan = (cfg, nomor, tersimpan) => {
 	if (khusus) return { aksi: khusus, alasan: 'aturan nomor' };
 	if (cfg.kecuali.includes(nomor)) return { aksi: 'diam', alasan: 'dikecualikan' };
 	if (!tersimpan) return { aksi: 'ai' };
-	const aksi = { semua: 'ai', alihkan: 'alihkan' }[cfg.sasaran] || 'diam';
+	const aksi = { semua: 'ai', alihkan: 'alihkan', keduanya: 'keduanya' }[cfg.sasaran] || 'diam';
 	return { aksi, alasan: 'kontak tersimpan' };
 };
 
@@ -246,41 +246,54 @@ const kirimBalasan = async (chatId, s) => {
 		}
 	}
 
-	let jawaban;
-	let cadangan = false;
-	if (aksi === 'alihkan') {
-		if (!cfg.alih_nomor) return diam('nomor baru belum diisi');
+	// Ambil & kosongkan antrean SEBELUM menunggu LLM: pesan yang masuk selama LLM berpikir masuk giliran berikutnya.
+	const antre = s.antre.join('\n');
+	s.antre = [];
+	const pakaiAi = aksi === 'ai' || aksi === 'keduanya';
+	const pakaiAlih = aksi === 'alihkan' || aksi === 'keduanya';
+
+	// Pesan nomor baru: paling banyak sekali sehari per orang (juga terlihat dari riwayat WAHA setelah restart).
+	let alih = null;
+	if (pakaiAlih) {
 		const sudah = Date.now() - (s.alihTerakhir || 0) < 24 * JAM
 			|| (dariWaha || []).some((m) => m.fromMe && Date.now() - mdtk(m.timestamp) < 24 * JAM && String(m.body || '').replace(/\D/g, '').includes(cfg.alih_nomor));
-		if (sudah) return diam('nomor baru sudah diberikan hari ini');
-		s.antre = [];
-		jawaban = cfg.alih_pesan.replaceAll('{nomor}', formatNomor(cfg.alih_nomor));
-	} else {
+		if (!cfg.alih_nomor) { if (!pakaiAi) return diam('nomor baru belum diisi'); }
+		else if (!sudah) alih = cfg.alih_pesan.replaceAll('{nomor}', formatNomor(cfg.alih_nomor));
+		else if (!pakaiAi) return diam('nomor baru sudah diberikan hari ini');
+	}
+
+	let jawaban = null;
+	let ket = null;
+	if (pakaiAi) {
 		// Templat chat Gemma menolak dua pesan user beruntun (sisa kiriman yang gagal/disela petugas): gabungkan.
-		const antre = s.antre.join('\n');
 		const akhir = s.riwayat[s.riwayat.length - 1];
 		if (akhir?.role === 'user') akhir.content += `\n${antre}`;
 		else s.riwayat.push({ role: 'user', content: antre });
-		s.antre = [];
+		const pesan = dariWaha ? keLLM(dariWaha, antre) : s.riwayat;
+		ket = dariWaha ? `konteks: ${pesan.length} giliran dari riwayat WAHA` : 'riwayat WAHA tidak tersedia, konteks memori';
 
 		try {
-			jawaban = await tanyaLLM(dariWaha ? keLLM(dariWaha, antre) : s.riwayat, cfg.persona);
+			jawaban = await tanyaLLM(pesan, cfg.persona);
 		} catch (e) {
-			if (!cfg.balasan_cadangan) {
+			if (!cfg.balasan_cadangan && !alih) {
 				catat('gagal', chatId, { nama, alasan: e.message });
 				logger.warn(`WA AI: LLM gagal (${e.message}), tanpa balasan cadangan`);
 				return;
 			}
 			logger.warn(`WA AI: LLM gagal (${e.message}), memakai balasan cadangan`);
-			jawaban = cfg.balasan_cadangan;
-			cadangan = true;
+			jawaban = cfg.balasan_cadangan || null;
+			ket = 'cadangan';
 		}
 
-		if (/\[DIAM\]/i.test(jawaban)) {
-			catat('diam_ai', chatId, { nama });
-			return;
+		if (jawaban && /\[DIAM\]/i.test(jawaban)) {
+			jawaban = null;
+			if (!alih) {
+				catat('diam_ai', chatId, { nama, alasan: ket });
+				return;
+			}
 		}
 	}
+	const teks =[jawaban, alih].filter(Boolean).join('\n\n');
 
 	// Petugas membalas selama LLM berpikir.
 	if (Date.now() < s.diamSampai) return;
@@ -298,20 +311,17 @@ const kirimBalasan = async (chatId, s) => {
 		catat('diabaikan', chatId, { nama, alasan: 'pemilik membalas saat AI menyiapkan jawaban' });
 		return;
 	}
-	const r = await waha('/api/sendText', { ...body, text: jawaban });
+	const r = await waha('/api/sendText', { ...body, text: teks });
 	if (!r.ok) throw new Error(`sendText HTTP ${r.status}`);
-	s.kiriman = [...s.kiriman, { teks: jawaban.trim(), waktu: Date.now() }].slice(-20);
+	s.kiriman = [...s.kiriman, { teks: teks.trim(), waktu: Date.now() }].slice(-20);
+	if (alih) s.alihTerakhir = Date.now();
+	s.balasan.push(Date.now());
 
-	if (aksi === 'alihkan') {
-		s.alihTerakhir = Date.now();
-		s.balasan.push(Date.now());
-		return catat('dialihkan', chatId, { nama, teks: jawaban });
-	}
-	catat('dibalas', chatId, { nama, teks: jawaban, alasan: cadangan ? 'cadangan' : null });
-	s.riwayat.push({ role: 'assistant', content: jawaban });
+	if (!jawaban) return catat('dialihkan', chatId, { nama, teks });
+	catat('dibalas', chatId, { nama, teks, alasan: alih ? `${ket} + nomor baru` : ket });
+	s.riwayat.push({ role: 'assistant', content: teks });
 	s.riwayat = s.riwayat.slice(-MAKS_RIWAYAT);
 	if (s.riwayat[0]?.role !== 'user') s.riwayat.shift();
-	s.balasan.push(Date.now());
 };
 
 const balas = async (chatId) => {
