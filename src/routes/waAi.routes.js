@@ -12,6 +12,7 @@ const logger = require('../utils/logger');
 const waAi = require('../services/waAi.service');
 const pengaturan = require('../services/waAiPengaturan.service');
 const akunWa = require('../services/waAiAkun.service');
+const ujiMutu = require('../services/waAiUjiMutu.service');
 const { auth, checkRole } = require('../middlewares/auth');
 
 // Hanya akun superadmin bernama di WA_AI_PENGELOLA (bawaan "borgxy"): isinya chat pribadi pemilik.
@@ -52,10 +53,16 @@ router.get('/pengaturan', kelola, bungkus(async () => ({
 })));
 
 router.put('/pengaturan', kelola, bungkus(async (req) => {
+	const personaLama = (await pengaturan.ambilPengaturan()).persona;
 	const nilai = await pengaturan.simpanPengaturan(req.body || {}, req.user.id);
 	logger.info(`WA AI: pengaturan disimpan oleh ${req.user.name} (mode ${nilai.mode})`);
+	if (nilai.persona !== personaLama) ujiMutu.jalankan(nilai.persona, `persona diubah ${req.user.name}`);
 	return nilai;
 }));
+
+// Uji mutu: pesan contoh dijalankan ulang otomatis tiap persona berubah, atau dari tombol di halaman.
+router.get('/uji-mutu', kelola, bungkus(async () => ({ jumlah_kasus: ujiMutu.KASUS.length, hasil: await ujiMutu.hasilTerakhir() })));
+router.post('/uji-mutu', kelola, bungkus(async (req) => ujiMutu.jalankan((await pengaturan.ambilPengaturan()).persona, `dijalankan ${req.user.name}`)));
 
 router.get('/status', kelola, bungkus(async () => {
 	let waha = null;

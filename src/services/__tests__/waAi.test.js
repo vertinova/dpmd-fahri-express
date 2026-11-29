@@ -333,7 +333,7 @@ test('balasan cadangan kosong + LLM gagal: diam, tercatat gagal', async () => {
 
 test('ujiJawaban: tidak mengirim apa pun dan memakai persona yang diberikan', async () => {
 	const hasil = await waAi.ujiJawaban('halo', 'Persona X');
-	expect(hasil).toEqual({ jawaban: 'Jawaban AI', diam: false });
+	expect(hasil).toEqual({ jawaban: 'Jawaban AI', diam: false, alat: [] });
 	expect(kirim()).toHaveLength(0);
 	const llm = global.fetch.mock.calls.find((c) => c[0].includes('/chat/completions'));
 	expect(JSON.parse(llm[1].body).messages[0].content).toContain('Persona X');
@@ -1006,4 +1006,14 @@ test('riwayat WAHA diawali pesan nomor ini: tetap jadi konteks, tidak dibuang', 
 	const pesan = llmPesan();
 	expect(pesan[0].role).toBe('user');
 	expect(pesan[0].content).toBe('(Sebelumnya nomor ini menulis: "Mau acara tanggal berapa?")\nBebas sok aja');
+});
+
+test('ujiJawaban denganAlat: alat yang mengubah sesuatu tidak dijalankan, hanya dicatat', async () => {
+	putaranLLM([panggil('teruskan_ke_pemilik', { ringkasan: 'uji' }), { content: 'Baik, saya teruskan.' }]);
+	akunWa.pushPengelola.mockClear();
+	const r = await waAi.ujiJawaban('tolong sambungkan ke bapaknya', 'Persona uji', { denganAlat: true });
+	expect(r).toMatchObject({ jawaban: 'Baik, saya teruskan.', diam: false, alat: ['teruskan_ke_pemilik'] });
+	expect(akunWa.pushPengelola).not.toHaveBeenCalled();
+	expect(kirim()).toHaveLength(0);
+	expect(mockDb.jejak.some((j) => j.jenis === 'diteruskan')).toBe(false);
 });

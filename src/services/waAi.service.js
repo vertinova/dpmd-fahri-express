@@ -916,10 +916,25 @@ const daftarKontak = async () => {
 	return [...unik.values()].sort((a, b) => a.nama.localeCompare(b.nama, 'id'));
 };
 
-const ujiJawaban = async (pesan, persona) => {
+// Uji mutu memakai alat sungguhan sebagai pengirim tak dikenal: alat baca dijalankan, alat yang
+// mengubah sesuatu (catat reset sandi, teruskan, ingat) hanya dicatat sebagai "dipanggil".
+const ALAT_BACA = new Set(['panduan_aplikasi', 'kontak_admin_desa']);
+
+const ujiJawaban = async (pesan, persona, { denganAlat = false } = {}) => {
 	const cfg = await ambilPengaturan();
-	const jawaban = await tanyaLLM([{ role: 'user', content: String(pesan).slice(0, 1000) }], persona || cfg.persona);
-	return { jawaban, diam: /\[DIAM\]/i.test(jawaban) };
+	const dipanggil = [];
+	let alat = null;
+	if (denganAlat) {
+		alat = await susunAlat('uji@c.us', { nomor: '', catatan: '', chatId: null }, null);
+		for (const [nama, asli] of Object.entries(alat.peta)) {
+			alat.peta[nama] = async (args) => {
+				dipanggil.push(nama);
+				return ALAT_BACA.has(nama) ? asli(args) : '(uji: alat tidak dijalankan, anggap berhasil)';
+			};
+		}
+	}
+	const jawaban = await tanyaLLM([{ role: 'user', content: String(pesan).slice(0, 1000) }], persona || cfg.persona, null, alat);
+	return { jawaban, diam: /\[DIAM\]/i.test(jawaban), alat: dipanggil };
 };
 
 const ringkasan = async () => ({
