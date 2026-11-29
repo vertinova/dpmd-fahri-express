@@ -111,6 +111,14 @@ router.get('/kontak', kelola, bungkus(() => waAi.daftarKontak()));
 
 router.get('/jejak', kelola, bungkus(async () => waAi.jejakTerbaru()));
 
+router.post('/chat/:chatId/lanjutkan', kelola, bungkus(async (req) => {
+	const { chatId } = req.params;
+	if (!/^[0-9]{5,20}@(c\.us|lid)$/.test(chatId)) throw Object.assign(new Error('chatId tidak valid'), { status: 400 });
+	const hasil = await waAi.lanjutkanAi(chatId);
+	logger.info(`WA AI: ${chatId} dilanjutkan AI oleh ${req.user.name} (${hasil.antre} pesan)`);
+	return hasil;
+}));
+
 router.post('/uji', kelola, bungkus(async (req) => {
 	const { pesan, persona } = req.body || {};
 	if (typeof pesan !== 'string' || !pesan.trim()) throw Object.assign(new Error('pesan wajib diisi'), { status: 400 });

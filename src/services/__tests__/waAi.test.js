@@ -359,7 +359,7 @@ test('restart: masa diam setelah pemilik membalas tetap berlaku', async () => {
 	await waAi.terima(masuk('1@c.us', 'halo lagi'));
 	await maju(11);
 	expect(kirim()).toHaveLength(0);
-	expect((await waAi.jejakTerbaru())[0].alasan).toBe('pemilik baru membalas');
+	expect((await waAi.jejakTerbaru())[0].alasan).toMatch(/^pemilik baru membalas \(terakhir \d{2}\.\d{2}, AI diam sampai /);
 });
 
 test('restart: balasan yang sudah terjadwal dilanjutkan', async () => {
@@ -539,7 +539,22 @@ test('riwayat WAHA: pemilik membalas 30 menit lalu tanpa webhook → diam', asyn
 	await waAi.terima(masuk('1@c.us', 'halo'));
 	await maju(11);
 	expect(kirim()).toHaveLength(0);
-	expect((await waAi.jejakTerbaru())[0].alasan).toBe('pemilik baru membalas');
+	expect((await waAi.jejakTerbaru())[0].alasan).toMatch(/^pemilik baru membalas \(terakhir \d{2}\.\d{2}, AI diam sampai /);
+});
+
+test('Lanjutkan dengan AI: balasan pemilik sebelumnya diabaikan, pesan yang belum terjawab dibalas', async () => {
+	riwayat = [
+		{ id: 'a', fromMe: true, body: 'Udh lunas', timestamp: detik(30) },
+		{ id: 'b', fromMe: false, body: 'halo', timestamp: detik(0) },
+	];
+	await waAi.terima(masuk('1@c.us', 'halo'));
+	await maju(11);
+	expect(kirim()).toHaveLength(0);
+
+	expect(await waAi.lanjutkanAi('1@c.us')).toEqual({ antre: 1 });
+	await maju(1);
+	expect(kirim()).toHaveLength(1);
+	await expect(waAi.lanjutkanAi('9@c.us')).rejects.toThrow('belum pernah');
 });
 
 test('riwayat WAHA: pernah dibalas pemilik (2 hari lalu), sasaran asing → diam', async () => {

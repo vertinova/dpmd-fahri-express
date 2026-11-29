@@ -51,6 +51,10 @@ jest.mock('../sipanda.service', () => ({
 const { jawab, analisis } = require('../gemaMesin.service');
 
 describe('pencocokan kata kunci di batas kata', () => {
+  test('"status lpj add desa sukamaju" -> topik lpj, bukan keuangan', async () => {
+    expect((await analisis('status lpj add desa sukamaju')).topik).toBe('lpj');
+  });
+
   test('"desa bertipologi persawahan" -> topik desa, bukan kelembagaan', async () => {
     expect((await analisis('desa bertipologi persawahan')).topik).toBe('desa');
   });

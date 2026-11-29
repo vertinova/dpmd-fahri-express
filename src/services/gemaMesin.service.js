@@ -28,6 +28,8 @@
 const prisma = require('../config/prisma');
 const { muatKamus } = require('./gemaKamus.service');
 const { jawabKeuangan, sumberDanaDisebut } = require('./gemaKeuangan.service');
+const { jawabLpj } = require('./gemaLpj.service');
+const { tahapBankeu, posisiBankeu } = require('../utils/bankeuTahap');
 const { bicarakan, belumBisa } = require('./gemaGaya.service');
 const {
 	detailAparatur, detailBumdes, detailProdukHukum,
@@ -143,10 +145,12 @@ const TOPIK = [
 	{ id: 'bumdes', kata: ['bumdes', 'bum desa', 'badan usaha'] },
 	{ id: 'aparatur', kata: ['aparatur', 'perangkat desa', 'kepala desa', 'sekretaris desa', 'bpd', 'kaur', 'kasi', 'kadus'] },
 	{ id: 'produk-hukum', kata: ['produk hukum', 'perdes', 'peraturan desa', 'perkades', 'sk kades'] },
+	// LPJ didahulukan dari keuangan supaya "lpj add" tidak jatuh ke penyaluran.
+	{ id: 'lpj', kata: ['lpj', 'laporan pertanggungjawaban', 'pertanggungjawaban', 'pertanggung jawaban'] },
 	// Keuangan didahulukan dari bankeu: "bankeu" juga nama sumber dana di
 	// SIPANDA, dan pertanyaan penyaluran lebih sering ditanyakan daripada usulan.
 	{ id: 'keuangan', kata: ['add', 'dana desa', 'bhprd', 'penyaluran', 'pencairan', 'sudah cair', 'alokasi dana'] },
-	{ id: 'bankeu', kata: ['bankeu', 'bantuan keuangan', 'proposal', 'usulan', 'lpj'] },
+	{ id: 'bankeu', kata: ['bankeu', 'bantuan keuangan', 'proposal', 'usulan'] },
 	{ id: 'kelembagaan', kata: ['kelembagaan', 'posyandu', 'rt', 'rw', 'lpm', 'pkk', 'karang taruna', 'satlinmas', 'lembaga'] },
 	{ id: 'desa', kata: ['desa', 'kelurahan', 'kecamatan'] },
 ];
@@ -567,39 +571,100 @@ const daftarProdukHukum = async (a) => {
 	};
 };
 
-/** Bantuan Keuangan: usulan desa beserta tahap verifikasinya. */
+/** Bantuan Keuangan: usulan desa beserta posisi berkas dan catatan revisinya. */
+const TAHAP_URUT = [
+	['di_desa', 'Masih di desa'], ['di_dinas', 'Di dinas terkait'],
+	['di_kecamatan', 'Di kecamatan'], ['selesai', 'Sudah sampai DPMD'],
+];
+const BUTIR = Array.from({ length: 13 }, (_, i) => i + 1);
+
 const daftarBankeu = async (a) => {
 	const where = {};
 	if (a.desa) where.desa_id = a.desa.id;
 	else if (a.kecamatan) where.desas = { kecamatan_id: a.kecamatan.id };
 
-	// Tahun anggaran ditangkap dari kalimatnya kalau disebut.
-	const tahun = a.teks.match(/\b(20\d{2})\b/);
-	if (tahun) where.tahun_anggaran = parseInt(tahun[1], 10);
+	// Tahun anggaran ditangkap dari kalimatnya; bila tidak disebut, pakai yang terbaru.
+	const disebut = a.teks.match(/\b(20\d{2})\b/);
+	if (disebut) where.tahun_anggaran = parseInt(disebut[1], 10);
+	else {
+		const maks = await prisma.bankeu_proposals.aggregate({ where, _max: { tahun_anggaran: true } });
+		if (maks._max.tahun_anggaran) where.tahun_anggaran = maks._max.tahun_anggaran;
+	}
+	const tahun = where.tahun_anggaran;
 
-	const [jumlah, baris, perStatus, jumlahAnggaran] = await Promise.all([
+	const [jumlah, baris, semua, jumlahAnggaran] = await Promise.all([
 		prisma.bankeu_proposals.count({ where }),
 		prisma.bankeu_proposals.findMany({
 			where,
 			select: {
-				judul_proposal: true, nama_kegiatan_spesifik: true, anggaran_usulan: true,
-				status: true, dpmd_status: true, tahun_anggaran: true,
+				id: true, judul_proposal: true, nama_kegiatan_spesifik: true, anggaran_usulan: true,
+				status: true, dinas_status: true, kecamatan_status: true, dpmd_status: true,
+				submitted_to_dinas_at: true, submitted_to_kecamatan: true, submitted_to_dpmd: true,
+				troubleshoot_catatan: true, dinas_catatan: true, kecamatan_catatan: true, dpmd_catatan: true,
+				tahun_anggaran: true,
 				desas: { select: { nama: true, kecamatans: { select: { nama: true } } } },
 			},
 			orderBy: [{ created_at: 'desc' }],
 			take: BATAS_BARIS,
 		}),
-		prisma.bankeu_proposals.groupBy({ by: ['status'], where, _count: { id: true } }),
+		prisma.bankeu_proposals.findMany({
+			where,
+			select: {
+				status: true, dinas_status: true, kecamatan_status: true, dpmd_status: true,
+				submitted_to_dinas_at: true, submitted_to_kecamatan: true, submitted_to_dpmd: true,
+				troubleshoot_catatan: true,
+			},
+		}),
 		prisma.bankeu_proposals.aggregate({ where, _sum: { anggaran_usulan: true } }),
 	]);
+
+	const perTahap = {};
+	for (const p of semua) { const t = tahapBankeu(p); perTahap[t] = (perTahap[t] || 0) + 1; }
+
+	const posisi = baris.map((b) => posisiBankeu(b));
+
+	// Butir kuesioner yang tidak lolos, hanya untuk satu desa dan usulan yang dikembalikan.
+	const butirPer = {};
+	if (a.desa) {
+		const ids = baris.filter((b, i) => posisi[i].oleh && posisi[i].jenisVerifikasi.length).map((b) => b.id);
+		const kuesioner = ids.length ? await prisma.bankeu_verification_questionnaires.findMany({
+			where: { proposal_id: { in: ids }, status: 'submitted' },
+			select: Object.fromEntries(['proposal_id', 'verifikasi_type', 'overall_notes',
+				...BUTIR.flatMap((n) => [`q${n}`, `q${n}_keterangan`])].map((k) => [k, true])),
+		}) : [];
+		baris.forEach((b, i) => {
+			const jenis = posisi[i].jenisVerifikasi;
+			const teks = [];
+			for (const k of kuesioner) {
+				if (String(k.proposal_id) !== String(b.id) || !jenis.includes(k.verifikasi_type)) continue;
+				for (const n of BUTIR) {
+					const ket = (k[`q${n}_keterangan`] || '').trim();
+					if (k[`q${n}`] === false && ket) teks.push(ket);
+				}
+			}
+			butirPer[String(b.id)] = teks.slice(0, 5);
+		});
+	}
 
 	const dimana = [
 		a.desa ? `Desa ${a.desa.nama}` : null,
 		!a.desa && a.kecamatan ? `Kecamatan ${a.kecamatan.nama}` : null,
-		tahun ? `tahun anggaran ${tahun[1]}` : null,
+		tahun ? `tahun anggaran ${tahun}` : null,
 	].filter(Boolean).join(' ');
 
 	const total = jumlahAnggaran._sum.anggaran_usulan;
+
+	// Rincian "perlu diperbaiki" didahulukan: WA hanya memuat 12 rincian pertama.
+	const perbaiki = a.desa ? baris.map((b, i) => {
+		const p = posisi[i];
+		if (!p.oleh) return null;
+		const butir = butirPer[String(b.id)] || [];
+		return {
+			label: `Perlu diperbaiki: ${b.judul_proposal || b.nama_kegiatan_spesifik || '—'}`,
+			nilai: [p.label, p.catatan ? `catatan: ${p.catatan}` : 'tanpa catatan tertulis',
+				butir.length ? `butir tidak lolos: ${butir.join('; ')}` : null].filter(Boolean).join(' — '),
+		};
+	}).filter(Boolean) : [];
 
 	return {
 		maksud: 'daftar-bankeu',
@@ -607,6 +672,7 @@ const daftarBankeu = async (a) => {
 			? `Ada ${nf.format(jumlah)} usulan Bantuan Keuangan${dimana ? ' di ' + dimana : ''}`
 				+ (total ? `, total ${rupiah(total)}.` : '.')
 				+ (jumlah > baris.length ? ` Ditampilkan ${nf.format(baris.length)} terbaru.` : '')
+				+ (perbaiki.length ? ` ${nf.format(perbaiki.length)} di antaranya dikembalikan untuk diperbaiki.` : '')
 			: `Tidak ada usulan Bantuan Keuangan${dimana ? ' di ' + dimana : ''}.`,
 		kolom: [
 			{ kunci: 'judul', label: 'Usulan' },
@@ -614,22 +680,24 @@ const daftarBankeu = async (a) => {
 			{ kunci: 'kecamatan', label: 'Kecamatan' },
 			{ kunci: 'tahun', label: 'Tahun' },
 			{ kunci: 'anggaran', label: 'Anggaran' },
-			{ kunci: 'status', label: 'Status' },
+			{ kunci: 'status', label: 'Posisi' },
 		],
-		baris: baris.map((b) => ({
+		baris: baris.map((b, i) => ({
 			judul: b.judul_proposal || b.nama_kegiatan_spesifik || '—',
 			desa: b.desas?.nama || '—',
 			kecamatan: b.desas?.kecamatans?.nama || '—',
 			tahun: b.tahun_anggaran || '—',
 			anggaran: b.anggaran_usulan ? rupiah(b.anggaran_usulan) : '—',
-			status: b.dpmd_status || b.status || '—',
+			status: posisi[i].label,
 		})),
 		total: jumlah,
-		// Sebaran status ikut dikirim: pertanyaan tentang usulan hampir selalu
-		// berlanjut ke "yang sudah diverifikasi berapa".
-		rincian: perStatus.map((r) => ({
-			label: `Status ${r.status}`, nilai: `${nf.format(r._count.id)} usulan`,
-		})),
+		// Sebaran posisi ikut dikirim: pertanyaan tentang usulan hampir selalu
+		// berlanjut ke "sudah sampai mana".
+		rincian: [
+			...perbaiki,
+			...TAHAP_URUT.filter(([t]) => perTahap[t] > 0)
+				.map(([t, label]) => ({ label, nilai: `${nf.format(perTahap[t])} usulan` })),
+		],
 	};
 };
 
@@ -880,6 +948,7 @@ const cariJawaban = async (a, pelaku = null) => {
 			? siapkanSetelUlangSandi({ kata, pelaku })
 			: cariAkun(kata, pelaku);
 	}
+	if (a.topik === 'lpj') return jawabLpj(a);
 	if (a.topik === 'keuangan') return jawabKeuangan(a);
 	if (a.topik === 'bumdes') return daftarBumdes(a);
 	if (a.topik === 'aparatur') return daftarAparatur(a);
