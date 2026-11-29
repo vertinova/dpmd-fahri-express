@@ -685,7 +685,7 @@ test('alat: nomor tanpa akun DPMD → tanpa data_dpmd; reset sandi tetap bisa di
 	await waAi.terima(masuk('628111@c.us', 'saya lupa sandi dpmd, akun budi@desa.id'));
 	await maju(11);
 	const [p1, p2] = panggilLLM();
-	expect(p1.tools.map((t) => t.function.name)).toEqual(['catat_permintaan_reset_sandi', 'teruskan_ke_pemilik', 'ingat_tentang_kontak', 'kontak_admin_desa']);
+	expect(p1.tools.map((t) => t.function.name)).toEqual(['catat_permintaan_reset_sandi', 'teruskan_ke_pemilik', 'ingat_tentang_kontak', 'kontak_admin_desa', 'panduan_aplikasi']);
 	expect(akunWa.catatPermintaan).toHaveBeenCalledWith(expect.objectContaining({ sistem: 'dpmd', kata: 'budi@desa.id', nomor: '628111', jid: '628111@c.us' }));
 	expect(p2.messages.at(-1)).toMatchObject({ role: 'tool', tool_call_id: 'c1', content: expect.stringContaining('BELUM berubah') });
 	expect(JSON.parse(kirim()[0][1].body).text).toBe('Baik, admin akan cek dulu ya.');
@@ -993,4 +993,17 @@ test('gambar tanpa GEMA_VISI_URL: tidak diunduh, tercatat "[mengirim gambar]"', 
 	await waAi.terima(masuk('1@c.us', '', { id: 'g2', hasMedia: true, media: { url: 'http://localhost:3000/api/files/default/g.jpeg', mimetype: 'image/jpeg' } }));
 	expect(urls().some((u) => u.includes('/api/files/'))).toBe(false);
 	expect((await waAi.jejakTerbaru())[0].teks).toBe('[mengirim gambar]');
+});
+
+test('riwayat WAHA diawali pesan nomor ini: tetap jadi konteks, tidak dibuang', async () => {
+	riwayat = [
+		{ id: 'a', fromMe: true, source: 'app', body: 'Mau acara tanggal berapa?', timestamp: detik(150) },
+		{ id: 'b', fromMe: false, body: 'Bebas sok aja', timestamp: detik(0) },
+	];
+	await waAi.terima(masuk('1@c.us', 'Bebas sok aja'));
+	await waAi.lanjutkanAi('1@c.us');
+	await maju(1);
+	const pesan = llmPesan();
+	expect(pesan[0].role).toBe('user');
+	expect(pesan[0].content).toBe('(Sebelumnya nomor ini menulis: "Mau acara tanggal berapa?")\nBebas sok aja');
 });

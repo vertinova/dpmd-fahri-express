@@ -169,9 +169,33 @@ const jawabCepat = async (nomor, teks) => {
 	return hasil && !MAKSUD_RAGU.has(hasil.maksud) ? teksChat(hasil, w) : null;
 };
 
+// --- Panduan aplikasi: FAQ helpdesk DPMD (dikelola bidang di halaman Helpdesk), pencocok sama dengan bot helpdesk ---
+
+const URL_APLIKASI = 'https://dpmd.bogorkab.go.id';
+
+const panduanAplikasi = async (pertanyaan, login) => {
+	const Helpdesk = require('./helpdesk.service');
+	const Bot = require('./helpdeskBot.service');
+	const hasil = Bot.cariFaq(String(pertanyaan).slice(0, 500), await Helpdesk.faqUntuk(login), { batas: 3 })
+		// Skor 2 = satu kata judul sama ("cara upload perdes" → "unggahan gagal"): lebih berbahaya daripada "tidak ada".
+		.filter((h) => h.skor >= 3 && h.cakupan >= 0.3);
+	const tidakAda = 'Tidak ada panduan FAQ yang cocok. Jangan mengarang langkah: katakan akan dicek, lalu panggil teruskan_ke_pemilik.';
+	if (!hasil.length) return tidakAda;
+	// Pencocok kata kunci tak membedakan program mirip (LPJ Bankeu vs LPJ Bantuan Provinsi): model yang menilai.
+	return potong([
+		`Kandidat panduan dari FAQ helpdesk DPMD. Pakai HANYA yang benar-benar menjawab pertanyaan; program/menu berbeda berarti bukan jawabannya. Bila tak satu pun cocok: ${tidakAda}`,
+		...hasil.map(({ faq }) => {
+			const tautan = !faq.action_url ? null
+				: /^https?:\/\//.test(faq.action_url) ? faq.action_url
+					: `${URL_APLIKASI}${faq.action_url.startsWith('/') ? '' : '/'}${faq.action_url}`;
+			return `Panduan: ${faq.question}\n${faq.answer}${tautan ? `\nTautan: ${tautan}` : ''}`;
+		}),
+	].join('\n\n'));
+};
+
 // --- FORBASI (endpoint integrasi di backend FORBASI CT 111) ---
 
-const forbasiSiap = () => Boolean(process.env.FORBASI_WA_AI_URL && process.env.FORBASI_WA_AI_TOKEN);
+const forbasiSiap =() => Boolean(process.env.FORBASI_WA_AI_URL && process.env.FORBASI_WA_AI_TOKEN);
 
 const forbasi = async (path, body) => {
 	if (!forbasiSiap()) throw galat('Integrasi FORBASI belum diatur', 503);
@@ -434,6 +458,6 @@ const tolak = async (id, pengelola, wa) => {
 };
 
 module.exports = {
-	akunDpmd, pelakuGema, tanyaDpmd, wilayahAkun, tanyaWilayah, cocokCepat, siapCepat, teksChat, jawabCepat, forbasiSiap, tanyaForbasi, kontakAdminDesa,
+	akunDpmd, pelakuGema, tanyaDpmd, wilayahAkun, tanyaWilayah, cocokCepat, siapCepat, teksChat, jawabCepat, panduanAplikasi, forbasiSiap, tanyaForbasi, kontakAdminDesa,
 	catatPermintaan, daftarPermintaan, jumlahMenunggu, kandidat, setujui, tolak, pushPengelola,
 };

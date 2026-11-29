@@ -401,6 +401,12 @@ const keLLM = (riwayat, antre, s = null) => {
 	}
 	if (hasil[hasil.length - 1]?.role !== 'user') hasil.push({ role: 'user', content: antre });
 	const potong = hasil.slice(-MAKS_RIWAYAT);
+	// Template chat wajib diawali user: giliran nomor ini di depan dilipat jadi catatan, bukan dibuang —
+	// tanpa itu balasan seperti "Bebas sok aja" terbaca tanpa pertanyaan yang sedang dijawabnya.
+	if (potong[0]?.role === 'assistant' && potong[1]) {
+		const awal = potong.shift();
+		potong[0] = { role: 'user', content: `(Sebelumnya nomor ini menulis: "${awal.content.slice(-500)}")\n${potong[0].content}` };
+	}
 	while (potong[0]?.role === 'assistant') potong.shift();
 	return potong;
 };
@@ -472,9 +478,14 @@ const susunAlat = async (chatId, s, kontak) => {
 		{ desa: { type: 'string', description: 'Nama desa' }, kecamatan: { type: 'string', description: 'Nama kecamatan bila disebut' } }, ['desa'],
 		(args) => akunWa.kontakAdminDesa(args));
 
+	tambah('panduan_aplikasi', 'Langkah resmi memakai aplikasi DPMD (pengajuan & LPJ Bantuan Keuangan, BUMDes, aparatur, produk hukum, presensi, akun, dll.) dari FAQ helpdesk DPMD. Panggil untuk pertanyaan "bagaimana caranya", "di menu mana", "kenapa tidak bisa ..." tentang aplikasi DPMD.',
+		{ pertanyaan: { type: 'string', description: 'Pertanyaan pengirim, kalimat lengkap' } }, ['pertanyaan'],
+		({ pertanyaan }) => akunWa.panduanAplikasi(pertanyaan, Boolean(pelaku || wilayah)));
+
 	if (s.catatan) catatan.unshift(`Catatan tentang lawan bicara dari percakapan sebelumnya: ${s.catatan}`);
 	catatan.push('Ingatan: bila tahu hal baru yang berguna tentang lawan bicara (desa, jabatan, masalahnya), panggil ingat_tentang_kontak. Ragu atau tidak bisa menjawab dengan yakin: panggil teruskan_ke_pemilik, jangan mengarang.');
 	catatan.push('Alat: pakai data_dpmd/data_forbasi untuk pertanyaan data dan sampaikan hasilnya ringkas dengan bahasa chat; jangan menambah angka atau status yang tidak ada di hasil alat. Bila alat gagal atau tidak tersedia, katakan nanti dicek dan dibalas langsung.');
+	catatan.push('Cara memakai aplikasi DPMD: panggil panduan_aplikasi, lalu sampaikan langkahnya berurutan sesuai panduan (boleh diringkas, jangan menambah atau mengubah langkah) beserta tautannya. Bila tidak ada panduan yang cocok, jangan mengarang langkah: panggil teruskan_ke_pemilik.');
 	catatan.push('Lupa sandi: tanyakan sistemnya (DPMD atau FORBASI) dan nama akun/email/username bila belum disebut, lalu panggil catat_permintaan_reset_sandi. Sampaikan admin akan memeriksa dan sandi baru dikirim lewat chat ini. Jangan pernah menyebut, menebak, atau mengarang sandi.');
 	catatan.push('Akun DPMD tingkat desa (perangkat desa, staf desa, atau orang yang belum punya akun untuk fitur desa tertentu): reset sandi dan pembuatan akun diurus admin desa dari desa itu. Tanyakan nama desanya bila belum jelas, panggil kontak_admin_desa, lalu sebutkan nama dan nomor WhatsApp admin desa itu apa adanya agar pengirim bisa menghubunginya. Bila catat_permintaan_reset_sandi menjawab "TIDAK dicatat", ikuti arahan admin desa di jawabannya.');
 	return { definisi, peta, catatan: catatan.join('\n') };

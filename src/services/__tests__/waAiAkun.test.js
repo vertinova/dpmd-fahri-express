@@ -301,3 +301,21 @@ test('teksChat: kolom wilayah sendiri disembunyikan, rincian & sisa baris dituli
 	expect(t).toContain('…dan 2 lainnya');
 	expect(t).toMatch(/dijawab otomatis/);
 });
+
+jest.mock('../helpdesk.service', () => ({ faqUntuk: jest.fn() }));
+
+test('panduanAplikasi: FAQ helpdesk apa adanya + tautan; tidak cocok = larangan mengarang', async () => {
+	const Helpdesk = require('../helpdesk.service');
+	Helpdesk.faqUntuk.mockResolvedValue([
+		{ id: 1, category_id: 1, question: 'Bagaimana cara mengunggah LPJ Bantuan Keuangan?', answer: '1. Buka menu Bankeu > LPJ.\n2. Isi link video.\n3. Unggah PDF.', keywords: 'upload lpj, unggah lpj', action_url: '/desa/bankeu/lpj', hits: 3 },
+		{ id: 2, category_id: 2, question: 'Cara menambah aparatur desa', answer: 'Menu Aparatur > Tambah.', keywords: 'tambah aparatur', action_url: null, hits: 1 },
+	]);
+	const t = await akun.panduanAplikasi('gimana cara upload lpj bankeu?', true);
+	expect(Helpdesk.faqUntuk).toHaveBeenCalledWith(true);
+	expect(t).toMatch(/^Kandidat panduan .*HANYA yang benar-benar menjawab/);
+	expect(t).toContain('Panduan: Bagaimana cara mengunggah LPJ');
+	expect(t).toContain('2. Isi link video.');
+	expect(t).toContain('Tautan: https://dpmd.bogorkab.go.id/desa/bankeu/lpj');
+	expect(t).not.toContain('aparatur');
+	expect(await akun.panduanAplikasi('harga cabai hari ini', false)).toMatch(/Jangan mengarang langkah/);
+});
