@@ -47,6 +47,8 @@ const muat = async (kunci) => {
 		riwayat: Array.isArray(b?.riwayat) ? b.riwayat : [],
 		balasan: Array.isArray(b?.balasan) ? b.balasan : [],
 		alihTerakhir: Number(meta.alihTerakhir) || 0,
+		terusTerakhir: Number(meta.terusTerakhir) || 0, // kalimat serah-terima terakhir ke pengirim
+		catatan: typeof meta.catatan === 'string' ? meta.catatan : '', // ingatan AI tentang kontak ini
 		chatId: meta.chatId || null, // jid tujuan balasan (tempat pesan terakhir datang)
 		aksi: meta.aksi || null,
 		nomor: meta.nomor || null,
@@ -81,7 +83,7 @@ const simpan = (kunci, s) => {
 		 ON CONFLICT (chat_id) DO UPDATE SET diam_sampai = EXCLUDED.diam_sampai, jadwal_balas = EXCLUDED.jadwal_balas,
 		   antre = EXCLUDED.antre, riwayat = EXCLUDED.riwayat, balasan = EXCLUDED.balasan, meta = EXCLUDED.meta, diperbarui = NOW()`,
 		[kunci, s.diamSampai, s.jadwal, JSON.stringify(s.antre), JSON.stringify(s.riwayat), JSON.stringify(s.balasan),
-			JSON.stringify({ alihTerakhir: s.alihTerakhir, chatId: s.chatId, aksi: s.aksi, nomor: s.nomor, jid: [...s.jid] })],
+			JSON.stringify({ alihTerakhir: s.alihTerakhir, terusTerakhir: s.terusTerakhir, catatan: s.catatan, chatId: s.chatId, aksi: s.aksi, nomor: s.nomor, jid: [...s.jid] })],
 	)).catch((e) => logger.warn(`WA AI: gagal menyimpan state ${kunci}: ${e.message}`));
 	return s.tulis;
 };
@@ -328,7 +330,7 @@ const MAKS_PUTARAN_ALAT = 3;
  * dengan tepat satu akun DPMD yang boleh memakai Gema; data FORBASI diputuskan FORBASI sendiri
  * (data pribadi hanya bila nomor terdaftar di akunnya). Reset sandi hanya DICATAT.
  */
-const susunAlat = async (s, kontak) => {
+const susunAlat = async (chatId, s, kontak) => {
 	const nomor = s.nomor || '';
 	const definisi = [];
 	const peta = {};
@@ -370,10 +372,26 @@ const susunAlat = async (s, kontak) => {
 		{ sistem: { type: 'string', enum: ['dpmd', 'forbasi'] }, akun: { type: 'string', description: 'Nama akun, email, atau username yang disebut pengirim' } }, ['sistem', 'akun'],
 		({ sistem, akun }) => akunWa.catatPermintaan({ sistem, kata: akun, nomor, jid: s.chatId, namaWa: kontak?.nama }));
 
+	tambah('teruskan_ke_pemilik', 'Teruskan percakapan ke pemilik nomor (ia mendapat notifikasi). Panggil bila kamu ragu, jawabannya butuh keputusan atau data yang tidak ada di alat, atau pengirim minta bicara langsung dengan pemilik. Setelah itu balas singkat bahwa pertanyaannya diteruskan dan akan dibalas langsung.',
+		{ ringkasan: { type: 'string', description: 'Ringkasan masalah pengirim dalam satu kalimat' } }, ['ringkasan'],
+		async ({ ringkasan }) => {
+			await teruskan(chatId, s, { nama: kontak?.nama, ringkasan, alasan: 'AI meneruskan' });
+			return 'Sudah diteruskan ke pemilik nomor. Balas singkat ke pengirim bahwa pertanyaannya diteruskan dan akan dibalas langsung.';
+		});
+	tambah('ingat_tentang_kontak', 'Simpan catatan singkat tentang lawan bicara untuk percakapan berikutnya: nama, desa/instansi, jabatan, masalah yang sedang diurus. Tulis ulang catatan LENGKAP (menggantikan yang lama), maks 3 kalimat. Jangan simpan sandi, NIK, atau data sensitif.',
+		{ catatan: { type: 'string', description: 'Catatan lengkap terbaru' } }, ['catatan'],
+		async ({ catatan: c }) => {
+			s.catatan = String(c || '').replace(/\d{15,}/g, '[angka panjang dihapus]').trim().slice(0, 600);
+			await simpan(chatId, s);
+			return 'Tersimpan.';
+		});
+
 	tambah('kontak_admin_desa', 'Nama dan nomor WhatsApp admin desa dari satu desa di Kabupaten Bogor. Pakai bila pengirim adalah perangkat/staf desa yang lupa sandi, minta reset, atau belum punya akun untuk fitur tertentu: akun tingkat desa diurus admin desanya.',
 		{ desa: { type: 'string', description: 'Nama desa' }, kecamatan: { type: 'string', description: 'Nama kecamatan bila disebut' } }, ['desa'],
 		(args) => akunWa.kontakAdminDesa(args));
 
+	if (s.catatan) catatan.unshift(`Catatan tentang lawan bicara dari percakapan sebelumnya: ${s.catatan}`);
+	catatan.push('Ingatan: bila tahu hal baru yang berguna tentang lawan bicara (desa, jabatan, masalahnya), panggil ingat_tentang_kontak. Ragu atau tidak bisa menjawab dengan yakin: panggil teruskan_ke_pemilik, jangan mengarang.');
 	catatan.push('Alat: pakai data_dpmd/data_forbasi untuk pertanyaan data dan sampaikan hasilnya ringkas dengan bahasa chat; jangan menambah angka atau status yang tidak ada di hasil alat. Bila alat gagal atau tidak tersedia, katakan nanti dicek dan dibalas langsung.');
 	catatan.push('Lupa sandi: tanyakan sistemnya (DPMD atau FORBASI) dan nama akun/email/username bila belum disebut, lalu panggil catat_permintaan_reset_sandi. Sampaikan admin akan memeriksa dan sandi baru dikirim lewat chat ini. Jangan pernah menyebut, menebak, atau mengarang sandi.');
 	catatan.push('Akun DPMD tingkat desa (perangkat desa, staf desa, atau orang yang belum punya akun untuk fitur desa tertentu): reset sandi dan pembuatan akun diurus admin desa dari desa itu. Tanyakan nama desanya bila belum jelas, panggil kontak_admin_desa, lalu sebutkan nama dan nomor WhatsApp admin desa itu apa adanya agar pengirim bisa menghubunginya. Bila catat_permintaan_reset_sandi menjawab "TIDAK dicatat", ikuti arahan admin desa di jawabannya.');
@@ -441,6 +459,37 @@ const tanyaLLM = async (riwayat, persona, kontak, alat = null) => {
 	throw new Error('LLM belum menjawab setelah memakai alat');
 };
 
+// --- Eskalasi ke pemilik ---
+
+const JEDA_SERAH = 6 * JAM;
+const JEDA_PUSH = 30 * MENIT;
+const PESAN_SERAH = 'Baik, pertanyaannya saya teruskan dulu ya. Nanti saya balas langsung 🙏';
+const pushTerakhir = new Map(); // chatId → waktu push terakhir (memori; cukup untuk meredam banjir)
+
+/** Beri tahu pemilik (push) bahwa chat ini perlu dibalas; opsional kirim kalimat serah-terima ke pengirim. */
+const teruskan = async (chatId, s, { nama, ringkasan, alasan, kirimPesan = false }) => {
+	const teks = String(ringkasan || '').trim().slice(0, 300);
+	catat('diteruskan', chatId, { nama, teks, alasan });
+	const now = Date.now();
+	if (now - (pushTerakhir.get(chatId) || 0) >= JEDA_PUSH) {
+		pushTerakhir.set(chatId, now);
+		akunWa.pushPengelola({
+			title: `WhatsApp perlu Anda balas: ${nama || `+${s.nomor || nomorDari(chatId)}`}`,
+			body: `${alasan}${teks ? `: ${teks.slice(0, 160)}` : ''}`,
+			type: 'wa_ai_teruskan',
+		}).catch((e) => logger.warn(`WA AI: push eskalasi gagal: ${e.message}`));
+	}
+	if (!kirimPesan || !s.chatId || now - (s.terusTerakhir || 0) < JEDA_SERAH) return;
+	try {
+		await kirimTeks(s.chatId, PESAN_SERAH);
+		s.terusTerakhir = now;
+		s.kiriman = [...s.kiriman, { teks: PESAN_SERAH, waktu: now }].slice(-20);
+		await simpan(chatId, s);
+	} catch (e) {
+		logger.warn(`WA AI: kalimat serah-terima ke ${chatId} gagal: ${e.message}`);
+	}
+};
+
 // --- Alur balasan ---
 
 let berjalan = 0; // balasan yang sudah lolos batas harian tapi belum selesai
@@ -465,7 +514,11 @@ const kirimBalasan = async (chatId, s) => {
 		: (await balasan24Jam()) + berjalan >= cfg.maks_per_hari ? 'batas balasan harian' : null;
 	if (batas) {
 		logger.warn(`WA AI: chat ${chatId} tidak dibalas (${batas})`);
-		return diam(batas);
+		const ringkasan = s.antre.join(' / ');
+		await diam(batas);
+		// Jangan diam begitu saja: pemilik diberi tahu; per jam = pengirim juga diberi kalimat serah-terima.
+		await teruskan(chatId, s, { nama, ringkasan, alasan: batas, kirimPesan: batas !== 'batas balasan harian' });
+		return;
 	}
 	// Dipesan tanpa await sejak cek di atas: chat serentak tidak bisa sama-sama lolos batas harian.
 	s.slot = true;
@@ -510,7 +563,7 @@ const kirimBalasan = async (chatId, s) => {
 		ket = dariWaha ? `konteks: ${pesan.length} giliran dari riwayat WAHA` : 'riwayat WAHA tidak tersedia, konteks cadangan';
 
 		try {
-			jawaban = await tanyaLLM(pesan, cfg.persona, kontak, await susunAlat(s, kontak));
+			jawaban = await tanyaLLM(pesan, cfg.persona, kontak, await susunAlat(chatId, s, kontak));
 		} catch (e) {
 			if (!cfg.balasan_cadangan && !alih) {
 				catat('gagal', chatId, { nama, alasan: e.message });
@@ -771,6 +824,59 @@ const bersihkan = async () => {
 	await jalankan(`DELETE FROM wa_ai_jejak WHERE waktu < NOW() - INTERVAL '${SIMPAN_HARI} days'`);
 };
 
+// --- Ringkasan harian ke chat nomor sendiri (19.00 WIB) ---
+
+const KUNCI_RINGKASAN = 'wa_ai_ringkasan_terakhir';
+const JAM_RINGKASAN = 19;
+const tanggalWib = (ms) => new Date(ms + 7 * JAM).toISOString().slice(0, 10);
+
+const susunRingkasan = async () => {
+	const per = await kueri(`SELECT jenis, COUNT(*)::int AS n, COUNT(DISTINCT chat_id)::int AS c FROM wa_ai_jejak
+		WHERE waktu > NOW() - INTERVAL '24 hours' GROUP BY jenis`);
+	const hit = (j, k = 'n') => per.find((x) => x.jenis === j)?.[k] || 0;
+	// Diteruskan ke pemilik dan belum ia balas sesudahnya.
+	const tunggu = await kueri(`SELECT DISTINCT ON (t.chat_id) t.chat_id, t.nama, t.teks FROM wa_ai_jejak t
+		WHERE t.jenis = 'diteruskan' AND t.waktu > NOW() - INTERVAL '24 hours'
+		  AND NOT EXISTS (SELECT 1 FROM wa_ai_jejak p WHERE p.chat_id = t.chat_id AND p.jenis = 'pemilik_membalas' AND p.waktu > t.waktu)
+		ORDER BY t.chat_id, t.waktu DESC LIMIT 10`);
+	const reset = await akunWa.jumlahMenunggu();
+	if (!hit('masuk') && !tunggu.length && !reset) return null;
+	const baris = [
+		'📋 Ringkasan WhatsApp AI (24 jam terakhir)',
+		`• ${hit('masuk', 'c')} orang chat · ${hit('dibalas')} dibalas AI · ${hit('dialihkan')} diberi nomor baru · ${hit('diteruskan', 'c')} diteruskan ke Anda`,
+	];
+	if (tunggu.length) {
+		baris.push('• Menunggu balasan Anda:');
+		for (const t of tunggu) baris.push(`  - ${t.nama || `+${nomorDari(t.chat_id)}`}${t.teks ? `: "${String(t.teks).slice(0, 80)}"` : ''}`);
+	}
+	if (reset) baris.push(`• Permintaan reset sandi menunggu persetujuan: ${reset}`);
+	baris.push('Kirim "AI off" ke chat ini untuk menjeda AI.');
+	return baris.join('\n');
+};
+
+let ringkasanTerakhir; // tanggal WIB ringkasan terakhir (cache dari app_settings)
+
+const periksaRingkasan = async () => {
+	const cfg = await ambilPengaturan();
+	if (cfg.mode === 'mati' || cfg.ringkasan_harian === false || !saya?.id) return;
+	const now = Date.now();
+	const hari = tanggalWib(now);
+	if (new Date(now + 7 * JAM).getUTCHours() < JAM_RINGKASAN) return;
+	if (ringkasanTerakhir === undefined) {
+		ringkasanTerakhir = (await prisma.app_settings.findUnique({ where: { setting_key: KUNCI_RINGKASAN } }))?.setting_value || null;
+	}
+	if (ringkasanTerakhir === hari) return;
+	// Ditandai dulu: restart atau galat kirim tidak boleh membuat ringkasan terkirim dua kali.
+	ringkasanTerakhir = hari;
+	await prisma.app_settings.upsert({
+		where: { setting_key: KUNCI_RINGKASAN },
+		update: { setting_value: hari, updated_at: new Date() },
+		create: { setting_key: KUNCI_RINGKASAN, setting_value: hari, description: 'Tanggal ringkasan harian WhatsApp AI terakhir', updated_at: new Date() },
+	});
+	const teks = await susunRingkasan();
+	if (teks) await kirimTeks(saya.id, teks);
+};
+
 let mulai = false;
 const start = () => {
 	if (mulai) return;
@@ -780,6 +886,7 @@ const start = () => {
 	setTimeout(aman('pemantau sesi', pantauSesi), 30000).unref();
 	setInterval(aman('pemantau sesi', pantauSesi), 2 * MENIT).unref();
 	setInterval(aman('pembersihan', bersihkan), 6 * JAM).unref();
+	setInterval(aman('ringkasan harian', periksaRingkasan), MENIT).unref();
 };
 
 const _reset = () => {
@@ -788,11 +895,13 @@ const _reset = () => {
 	memuat.clear();
 	petaLid.clear();
 	paksa = undefined;
+	ringkasanTerakhir = undefined;
+	pushTerakhir.clear();
 	saya = null;
 	berjalan = 0;
 };
 
 module.exports = {
 	terima, jejakTerbaru, statusWaha, qrWaha, restartWaha, daftarKontak, ujiJawaban, ringkasan, aturPaksa, ringkasPaksa,
-	start, pantauSesi, pulihkanJadwal, dalamJamNonaktif, parsePerintah, kirimTeks, catat, _reset,
+	start, pantauSesi, pulihkanJadwal, periksaRingkasan, susunRingkasan, dalamJamNonaktif, parsePerintah, kirimTeks, catat, _reset,
 };

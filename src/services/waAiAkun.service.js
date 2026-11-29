@@ -252,17 +252,19 @@ const catatPermintaan = async ({ sistem, kata, nomor, jid, namaWa }) => {
 };
 
 // Push hanya ke akun pengelola WhatsApp (isinya chat pribadi), bukan semua superadmin.
-const beritahuPengelola = async (sistem, nomor) => {
+const pushPengelola = async ({ title, body, type = 'wa_ai' }) => {
 	const nama = String(process.env.WA_AI_PENGELOLA || 'borgxy').split(',').map((x) => x.trim()).filter(Boolean);
 	const akun = await prisma.users.findMany({ where: { role: 'superadmin', name: { in: nama, mode: 'insensitive' } }, select: { id: true } });
 	if (!akun.length) return;
 	const push = require('./pushNotification.service');
-	await push.sendToRoles([], {
-		title: 'Permintaan reset sandi lewat WhatsApp',
-		body: `${sistem.toUpperCase()} · +${nomor || '?'} menunggu persetujuan Anda.`,
-		data: { type: 'wa_ai_permintaan', url: '/superadmin/whatsapp-ai' },
-	}, { userIds: akun.map((a) => String(a.id)) });
+	await push.sendToRoles([], { title, body, data: { type, url: '/superadmin/whatsapp-ai' } }, { userIds: akun.map((a) => String(a.id)) });
 };
+
+const beritahuPengelola = (sistem, nomor) => pushPengelola({
+	title: 'Permintaan reset sandi lewat WhatsApp',
+	body: `${sistem.toUpperCase()} · +${nomor || '?'} menunggu persetujuan Anda.`,
+	type: 'wa_ai_permintaan',
+});
 
 const daftarPermintaan = async () => (await kueri(
 	`SELECT ${KOLOM} FROM wa_ai_permintaan ORDER BY (status IN ('menunggu', 'gagal')) DESC, dibuat DESC LIMIT 50`,
@@ -384,5 +386,5 @@ const tolak = async (id, pengelola, wa) => {
 
 module.exports = {
 	akunDpmd, pelakuGema, tanyaDpmd, wilayahAkun, tanyaWilayah, forbasiSiap, tanyaForbasi, kontakAdminDesa,
-	catatPermintaan, daftarPermintaan, jumlahMenunggu, kandidat, setujui, tolak,
+	catatPermintaan, daftarPermintaan, jumlahMenunggu, kandidat, setujui, tolak, pushPengelola,
 };

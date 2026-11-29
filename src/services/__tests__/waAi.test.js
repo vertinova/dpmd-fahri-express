@@ -2,11 +2,11 @@ jest.mock('../../utils/logger', () => ({ info: jest.fn(), warn: jest.fn(), error
 
 let mockCfg;
 // Tabel wa_ai_chat & wa_ai_jejak tiruan: bertahan melewati waAi._reset() (= restart backend).
-const mockDb = { chat: new Map(), jejak: [], paksa: null };
+const mockDb = { chat: new Map(), jejak: [], setelan: {} };
 jest.mock('../../config/prisma', () => ({
 	app_settings: {
-		findUnique: jest.fn(async () => (mockDb.paksa === null ? null : { setting_value: mockDb.paksa })),
-		upsert: jest.fn(async ({ create }) => { mockDb.paksa = create.setting_value; }),
+		findUnique: jest.fn(async ({ where }) => (where.setting_key in mockDb.setelan ? { setting_value: mockDb.setelan[where.setting_key] } : null)),
+		upsert: jest.fn(async ({ create }) => { mockDb.setelan[create.setting_key] = create.setting_value; }),
 	},
 }));
 jest.mock('../../config/sqlMentah', () => ({
@@ -16,7 +16,25 @@ jest.mock('../../config/sqlMentah', () => ({
 			return b ? [JSON.parse(JSON.stringify(b))] : [];
 		}
 		if (sql.includes('jadwal_balas IS NOT NULL')) return [...mockDb.chat].filter(([, b]) => b.jadwal_balas != null).map(([k]) => ({ chat_id: k }));
-		if (sql.includes('COUNT(*)')) return [{ n: mockDb.jejak.filter((j) => j.jenis === 'dibalas').length }];
+		if (sql.includes('GROUP BY jenis')) {
+			const per = {};
+			for (const j of mockDb.jejak) {
+				per[j.jenis] = per[j.jenis] || { jenis: j.jenis, n: 0, set: new Set() };
+				per[j.jenis].n += 1;
+				per[j.jenis].set.add(j.chatId);
+			}
+			return Object.values(per).map((x) => ({ jenis: x.jenis, n: x.n, c: x.set.size }));
+		}
+		if (sql.includes('DISTINCT ON')) {
+			const hasil = new Map();
+			mockDb.jejak.forEach((t, i) => {
+				if (t.jenis !== 'diteruskan') return;
+				if (mockDb.jejak.slice(i + 1).some((p) => p.chatId === t.chatId && p.jenis === 'pemilik_membalas')) return;
+				hasil.set(t.chatId, { chat_id: t.chatId, nama: t.nama, teks: t.teks });
+			});
+			return [...hasil.values()];
+		}
+		if (sql.includes('COUNT(*)')) return [{ n: mockDb.jejak.filter((j) => j.jenis === 'dibalas' || j.jenis === 'dialihkan').length }];
 		if (sql.includes('FROM wa_ai_jejak')) return [...mockDb.jejak].reverse();
 		throw new Error(`kueri tak dikenal: ${sql}`);
 	}),
@@ -77,7 +95,7 @@ beforeEach(() => {
 	waAi._reset();
 	mockDb.chat.clear();
 	mockDb.jejak.length = 0;
-	mockDb.paksa = null;
+	mockDb.setelan = {};
 	alerts.periksa.mockClear();
 	global.fetch = jest.fn(async (url) => {
 		if (url.includes('/lids/')) {
@@ -192,7 +210,10 @@ test('batas 4 balasan per jam', async () => {
 		await waAi.terima(masuk('1@c.us', `pesan ${i}`));
 		await maju(2);
 	}
-	expect(kirim()).toHaveLength(4);
+	const teks = kirim().map((c) => JSON.parse(c[1].body).text);
+	expect(teks.slice(0, 4)).toEqual(Array(4).fill('Jawaban AI'));
+	expect(teks[4]).toMatch(/saya teruskan dulu/);
+	expect(teks).toHaveLength(5);
 });
 
 test('mode uji: hanya nomor uji, tanpa cek kontak', async () => {
@@ -452,7 +473,7 @@ test('perintah "AI on 2 jam" mengabaikan jam nonaktif, lalu kedaluwarsa', async 
 
 test('teks "AI off" ke orang lain bukan perintah', async () => {
 	await waAi.terima(dariSaya('1@c.us', 'AI off'));
-	expect(mockDb.paksa).toBeNull();
+	expect(mockDb.setelan.wa_ai_paksa).toBeUndefined();
 	expect(kirim()).toHaveLength(0);
 });
 
@@ -621,6 +642,7 @@ jest.mock('../waAiAkun.service', () => ({
 	tanyaDpmd: jest.fn(async () => 'Kecamatan Cibinong punya 12 desa.'),
 	catatPermintaan: jest.fn(async () => 'Permintaan #1 tercatat. Sandi BELUM berubah.'),
 	jumlahMenunggu: jest.fn(async () => 0),
+	pushPengelola: jest.fn(async () => {}),
 	wilayahAkun: jest.fn(async () => null),
 	tanyaWilayah: jest.fn(async () => 'Desa Pakansari: 2 usulan bankeu, 1 diverifikasi.'),
 }));
@@ -646,7 +668,7 @@ test('alat: nomor tanpa akun DPMD → tanpa data_dpmd; reset sandi tetap bisa di
 	await waAi.terima(masuk('628111@c.us', 'saya lupa sandi dpmd, akun budi@desa.id'));
 	await maju(11);
 	const [p1, p2] = panggilLLM();
-	expect(p1.tools.map((t) => t.function.name)).toEqual(['catat_permintaan_reset_sandi', 'kontak_admin_desa']);
+	expect(p1.tools.map((t) => t.function.name)).toEqual(['catat_permintaan_reset_sandi', 'teruskan_ke_pemilik', 'ingat_tentang_kontak', 'kontak_admin_desa']);
 	expect(akunWa.catatPermintaan).toHaveBeenCalledWith(expect.objectContaining({ sistem: 'dpmd', kata: 'budi@desa.id', nomor: '628111', jid: '628111@c.us' }));
 	expect(p2.messages.at(-1)).toMatchObject({ role: 'tool', tool_call_id: 'c1', content: expect.stringContaining('BELUM berubah') });
 	expect(JSON.parse(kirim()[0][1].body).text).toBe('Baik, admin akan cek dulu ya.');
@@ -753,4 +775,76 @@ test('alat: akun admin desa → data_desa_saya (terkunci desanya), tanpa data_dp
 	expect(panggilLLM()[0].messages[0].content).toContain('admin Desa Pakansari, Kecamatan Cibinong');
 	expect(akunWa.tanyaWilayah).toHaveBeenCalledWith('status bankeu kami?', w);
 	expect(JSON.parse(kirim()[0][1].body).text).toBe('Ada 2 usulan, 1 sudah diverifikasi.');
+});
+
+// --- Eskalasi, ingatan kontak, ringkasan harian ---
+
+test('batas per jam: pemilik dapat push, kalimat serah-terima paling sering sekali per 6 jam', async () => {
+	mockCfg.jeda_menit = 1;
+	mockCfg.maks_per_jam = 1;
+	await waAi.terima(masuk('1@c.us', 'pertama'));
+	await maju(2);
+	await waAi.terima(masuk('1@c.us', 'kedua, tolong cek status bankeu'));
+	await maju(2);
+	expect(akunWa.pushPengelola).toHaveBeenCalledWith(expect.objectContaining({ body: expect.stringContaining('tolong cek status bankeu'), type: 'wa_ai_teruskan' }));
+	await waAi.terima(masuk('1@c.us', 'ketiga'));
+	await maju(2);
+	const serah = kirim().filter((c) => /teruskan dulu/.test(JSON.parse(c[1].body).text));
+	expect(serah).toHaveLength(1);
+	expect((await waAi.jejakTerbaru()).filter((j) => j.jenis === 'diteruskan')).toHaveLength(2);
+});
+
+test('batas harian: hanya push, tanpa pesan ke pengirim', async () => {
+	mockCfg.maks_per_hari = 1;
+	for (const id of ['1@c.us', '2@c.us']) {
+		await waAi.terima(masuk(id, 'halo'));
+		await maju(11);
+	}
+	expect(kirim()).toHaveLength(1);
+	expect(akunWa.pushPengelola).toHaveBeenCalled();
+});
+
+test('alat teruskan_ke_pemilik: push + jejak diteruskan, model tetap menjawab', async () => {
+	putaranLLM([panggil('teruskan_ke_pemilik', { ringkasan: 'minta jadwal rapat dengan bupati' }), { content: 'Baik, saya teruskan ya.' }]);
+	await waAi.terima(masuk('628777@c.us', 'bisa atur jadwal rapat dengan bupati?'));
+	await maju(11);
+	expect(akunWa.pushPengelola).toHaveBeenCalledWith(expect.objectContaining({ body: expect.stringContaining('minta jadwal rapat') }));
+	expect((await waAi.jejakTerbaru()).some((j) => j.jenis === 'diteruskan' && j.alasan === 'AI meneruskan')).toBe(true);
+	expect(JSON.parse(kirim()[0][1].body).text).toBe('Baik, saya teruskan ya.');
+});
+
+test('ingatan kontak: disimpan (NIK dibuang), dipakai di percakapan berikutnya', async () => {
+	putaranLLM([panggil('ingat_tentang_kontak', { catatan: 'Pak Ujang, operator Desa Karanggan, NIK 3201012345678901, sedang urus LPJ.' }), { content: 'Siap Pak.' }]);
+	await waAi.terima(masuk('628888@c.us', 'saya ujang operator karanggan, mau tanya LPJ'));
+	await maju(11);
+	expect(mockDb.chat.get('628888@c.us').meta.catatan).toBe('Pak Ujang, operator Desa Karanggan, NIK [angka panjang dihapus], sedang urus LPJ.');
+	waAi._reset();
+	putaranLLM([{ content: 'Halo Pak Ujang.' }]);
+	await maju(61);
+	await waAi.terima(masuk('628888@c.us', 'halo lagi'));
+	await maju(11);
+	expect(panggilLLM()[0].messages[0].content).toContain('Catatan tentang lawan bicara dari percakapan sebelumnya: Pak Ujang, operator Desa Karanggan');
+});
+
+test('ringkasan harian: sekali sehari setelah 19.00 WIB ke nomor sendiri, berisi yang menunggu Anda', async () => {
+	global.fetch = jest.fn(async (url) => (url.includes('/api/sessions/')
+		? { ok: true, json: async () => ({ status: 'WORKING', me: { id: '62999@c.us' } }) }
+		: { ok: true, json: async () => ({}) }));
+	await waAi.pantauSesi();
+	mockDb.jejak.push({ jenis: 'masuk', chatId: '1@c.us' }, { jenis: 'dibalas', chatId: '1@c.us' }, { jenis: 'diteruskan', chatId: '2@c.us', nama: 'Hawsyi', teks: 'admin desa lupa sandi' });
+	jest.setSystemTime(Date.parse('2026-11-30T18:59:00+07:00'));
+	await waAi.periksaRingkasan();
+	expect(kirim()).toHaveLength(0);
+	jest.setSystemTime(Date.parse('2026-11-30T19:01:00+07:00'));
+	await waAi.periksaRingkasan();
+	await waAi.periksaRingkasan();
+	expect(kirim()).toHaveLength(1);
+	const isi = JSON.parse(kirim()[0][1].body);
+	expect(isi.chatId).toBe('62999@c.us');
+	expect(isi.text).toMatch(/1 orang chat · 1 dibalas AI/);
+	expect(isi.text).toMatch(/Hawsyi: "admin desa lupa sandi"/);
+	mockCfg.ringkasan_harian = false;
+	jest.setSystemTime(Date.parse('2026-12-01T19:01:00+07:00'));
+	await waAi.periksaRingkasan();
+	expect(kirim()).toHaveLength(1);
 });

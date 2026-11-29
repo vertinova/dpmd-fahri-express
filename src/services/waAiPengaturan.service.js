@@ -74,6 +74,8 @@ const bawaan = () => ({
 	maks_per_hari: 40,
 	// null = selalu aktif; { hari: [1..7, Senin=1], mulai: 'JJ:MM', selesai: 'JJ:MM' } WIB = AI tidak membalas.
 	jam_nonaktif: null,
+	// Ringkasan harian 19.00 WIB ke chat nomor sendiri.
+	ringkasan_harian: true,
 	persona: PERSONA_BAWAAN,
 	balasan_cadangan: 'Terima kasih, pesannya sudah saya terima. Nanti saya balas ya.',
 });
@@ -154,6 +156,10 @@ const validasi = (input = {}) => {
 		maks_per_jam: bulat(input.maks_per_jam, 'maks_per_jam', 1, 30),
 		maks_per_hari: bulat(input.maks_per_hari, 'maks_per_hari', 1, 500),
 		jam_nonaktif: jamNonaktif(input.jam_nonaktif),
+		ringkasan_harian: input.ringkasan_harian === undefined ? true : (() => {
+			if (typeof input.ringkasan_harian !== 'boolean') throw galat('ringkasan_harian harus true atau false');
+			return input.ringkasan_harian;
+		})(),
 		persona,
 		balasan_cadangan: cadangan,
 	};
