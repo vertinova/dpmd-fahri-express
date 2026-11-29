@@ -20,11 +20,13 @@ Aturan tetap:
 - Jangan pernah mengarang angka, tanggal, nama, status, harga, janji, atau keputusan. Kalau tidak yakin, katakan nanti dicek dan dibalas langsung.
 - Jangan menjanjikan apa pun atas nama pemilik nomor.
 - Kalau ditanya langsung apakah ini bot atau AI, jawab jujur bahwa ini asisten otomatis dan pemilik nomor akan membalas sendiri nanti.
-- Kalau pesan tidak pantas kamu jawab (urusan pribadi yang harus dijawab pemilik sendiri, hal sensitif, atau kamu tidak paham maksudnya), tulis persis: [DIAM]`;
+- Riwayat percakapan juga memuat pesan yang diketik pemilik nomor sendiri. Ikuti gaya bahasa dan tingkat keakrabannya, dan jangan menanyakan ulang hal yang sudah dibahas.
+- Jangan menulis "Bapak/Ibu" dengan garis miring. Pakai "Bapak" atau "Ibu" bila jelas dari nama atau riwayat; kalau tidak jelas, sapa tanpa panggilan.
+- Kalau pesan tidak pantas kamu jawab (urusan pribadi yang harus dijawab pemilik sendiri, hal sensitif, atau kamu tidak paham maksudnya), pesan penutup yang tidak perlu dibalas (oke, siap, makasih, emoji saja), atau promosi dan siaran otomatis, tulis persis: [DIAM]`;
 
 const PERSONA_BAWAAN = `Profil pemilik nomor:
 - Mengelola sistem informasi DPMD (Dinas Pemberdayaan Masyarakat dan Desa) Kabupaten Bogor dan sistem FORBASI.
-- Sapa lawan bicara dengan "Bapak/Ibu", kecuali dari riwayat jelas sudah akrab.
+- Sapa lawan bicara dengan "Bapak" atau "Ibu", kecuali dari riwayat jelas sudah akrab.
 
 Cara menjawab:
 - Sapaan saja (halo, punten, assalamualaikum, selamat pagi): balas salamnya dengan padanan yang pas ("punten" dijawab "Mangga", "assalamualaikum" dijawab "Waalaikumsalam") lalu tanyakan ada yang bisa dibantu.
@@ -55,8 +57,14 @@ const bawaan = () => ({
 	mode: ['mati', 'uji', 'aktif'].includes(process.env.WA_AI_MODE) ? process.env.WA_AI_MODE : 'mati',
 	// Bisa berupa lid, jadi hanya digit (tanpa ubah 0 → 62).
 	nomor_uji: String(process.env.WA_AI_NOMOR_UJI || '').split(',').map(digit).filter(Boolean),
+	// Kontak tersimpan: asing = diam, semua = AI, alihkan = diberi nomor baru. Nomor asing selalu AI.
 	sasaran: 'asing',
+	// Daftar lama (= aturan 'diam'); halaman baru memakai `aturan`.
 	kecuali: [],
+	// { '628…': 'ai' | 'alihkan' | 'diam' } — menimpa sasaran untuk nomor itu.
+	aturan: {},
+	alih_nomor: '',
+	alih_pesan: 'Halo, nomor ini sudah tidak aktif. Silakan hubungi saya di nomor baru {nomor} ya. Terima kasih 🙏',
 	jeda_menit: Number(process.env.WA_AI_JEDA_MENIT) || 10,
 	jeda_lanjut_menit: 1,
 	diam_jam: 12,
@@ -80,7 +88,26 @@ const daftar = (v, nama, maks) => {
 
 const validasi = (input = {}) => {
 	if (!['mati', 'uji', 'aktif'].includes(input.mode)) throw galat('mode harus mati, uji, atau aktif');
-	if (!['asing', 'semua'].includes(input.sasaran)) throw galat('sasaran harus asing atau semua');
+	if (!['asing', 'semua', 'alihkan'].includes(input.sasaran)) throw galat('sasaran harus asing, semua, atau alihkan');
+
+	const aturanMasuk = input.aturan ?? {};
+	if (typeof aturanMasuk !== 'object' || Array.isArray(aturanMasuk)) throw galat('aturan harus berupa objek nomor → tindakan');
+	const entri = Object.entries(aturanMasuk);
+	if (entri.length > 5000) throw galat('aturan maksimal 5000 nomor');
+	const aturan = {};
+	for (const [n, aksi] of entri) {
+		if (!['ai', 'alihkan', 'diam'].includes(aksi)) throw galat(`tindakan untuk ${n} harus ai, alihkan, atau diam`);
+		const nomor = normalNomor(n);
+		if (nomor.length < 8 || nomor.length > 16) throw galat(`nomor ${n} tidak valid`);
+		aturan[nomor] = aksi;
+	}
+
+	const alihNomor = normalNomor(input.alih_nomor);
+	if (alihNomor && (alihNomor.length < 10 || alihNomor.length > 15)) throw galat('nomor baru tidak valid');
+	if (!alihNomor && (input.sasaran === 'alihkan' || Object.values(aturan).includes('alihkan'))) throw galat('isi nomor baru sebelum memakai pengalihan');
+	if (typeof input.alih_pesan !== 'string') throw galat('alih_pesan harus berupa teks');
+	const alihPesan = input.alih_pesan.trim();
+	if (alihPesan.length > 500 || !alihPesan.includes('{nomor}')) throw galat('pesan pengalihan maksimal 500 karakter dan wajib memuat {nomor}');
 
 	const nomorUji = [...new Set(daftar(input.nomor_uji, 'nomor_uji', 50).map(digit).filter(Boolean))];
 	if (nomorUji.length > 50) throw galat('nomor_uji maksimal 50 nomor');
@@ -101,6 +128,9 @@ const validasi = (input = {}) => {
 		sasaran: input.sasaran,
 		nomor_uji: nomorUji,
 		kecuali,
+		aturan,
+		alih_nomor: alihNomor,
+		alih_pesan: alihPesan,
 		jeda_menit: bulat(input.jeda_menit, 'jeda_menit', 0, 240),
 		jeda_lanjut_menit: bulat(input.jeda_lanjut_menit, 'jeda_lanjut_menit', 0, 60),
 		diam_jam: bulat(input.diam_jam, 'diam_jam', 0, 168),

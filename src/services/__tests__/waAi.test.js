@@ -16,6 +16,7 @@ let llmOk;
 let contactsError;
 let llmLambat;
 let llmIsi;
+let riwayat; // isi GET /chats/{id}/messages; null = WAHA tidak mendukung (respons bukan array)
 
 const urls = () => global.fetch.mock.calls.map((c) => c[0]);
 const kirim = () => global.fetch.mock.calls.filter((c) => c[0].includes('/api/sendText'));
@@ -42,9 +43,14 @@ beforeEach(() => {
 	llmOk = true;
 	contactsError = false;
 	llmLambat = false;
+	riwayat = null;
 	waAi._reset();
 	global.fetch = jest.fn(async (url) => {
-		if (url.includes('/lids/')) return { ok: true, json: async () => ({ lid: 'x@lid', pn: lidPn }) };
+		if (url.includes('/lids/')) {
+			const lid = decodeURIComponent(url.split('/lids/')[1]);
+			return { ok: true, json: async () => ({ lid, pn: lidPn && lid === '222@lid' ? '628556@c.us' : lidPn }) };
+		}
+		if (url.includes('/messages?')) return { ok: true, json: async () => riwayat ?? {} };
 		if (url.includes('/api/contacts')) {
 			if (contactsError) throw new Error('jaringan putus');
 			// GOWS: tanpa isMyContact, hanya name/pushname.
@@ -282,4 +288,129 @@ test('setelah dibalas: jejak terbaru berjenis dibalas', async () => {
 	await waAi.terima(masuk('1@c.us', 'halo'));
 	await maju(11);
 	expect(waAi.jejakTerbaru()[0].jenis).toBe('dibalas');
+});
+
+// --- Riwayat WAHA, jid ganda, dan pengalihan ---
+
+const detik = (menitLalu) => Math.floor((Date.now() - menitLalu * 60000) / 1000);
+const llmPesan = () => {
+	const llm = global.fetch.mock.calls.filter((c) => c[0].includes('/chat/completions'));
+	return JSON.parse(llm[llm.length - 1][1].body).messages.slice(1);
+};
+
+test('status, saluran, dan siaran tidak pernah diproses', async () => {
+	for (const from of ['status@broadcast', '123@newsletter', '456@broadcast']) await waAi.terima(masuk(from, 'promo'));
+	await maju(11);
+	expect(global.fetch).not.toHaveBeenCalled();
+});
+
+test('pesan datang sebagai @lid, pemilik membalas via @c.us: tetap diam', async () => {
+	await waAi.terima(masuk('111@lid', 'halo'));
+	await maju(5);
+	await waAi.terima({ event: 'message.any', payload: { from: 'me@c.us', to: '628555@c.us', fromMe: true, source: 'app', body: 'ya' } });
+	await maju(11);
+	expect(kirim()).toHaveLength(0);
+});
+
+test('riwayat WAHA: pemilik membalas 30 menit lalu tanpa webhook → diam', async () => {
+	riwayat = [
+		{ id: 'a', fromMe: true, body: 'Udh lunas', timestamp: detik(30) },
+		{ id: 'b', fromMe: false, body: 'halo', timestamp: detik(0) },
+	];
+	await waAi.terima(masuk('1@c.us', 'halo'));
+	await maju(11);
+	expect(kirim()).toHaveLength(0);
+	expect(waAi.jejakTerbaru()[0].alasan).toBe('pemilik baru membalas');
+});
+
+test('riwayat WAHA: pernah dibalas pemilik (2 hari lalu), sasaran asing → diam', async () => {
+	riwayat = [{ id: 'a', fromMe: true, body: 'sip', timestamp: detik(2 * 24 * 60) }, { id: 'b', fromMe: false, body: 'kang', timestamp: detik(0) }];
+	await waAi.terima(masuk('1@c.us', 'kang'));
+	await maju(11);
+	expect(kirim()).toHaveLength(0);
+	expect(waAi.jejakTerbaru()[0].alasan).toBe('pernah Anda balas');
+});
+
+test('riwayat WAHA jadi konteks LLM; balasan bot sendiri tidak dianggap pemilik', async () => {
+	riwayat = [{ id: 'a', fromMe: false, body: 'halo', timestamp: detik(0) }];
+	await waAi.terima(masuk('1@c.us', 'halo'));
+	await maju(11);
+	expect(kirim()).toHaveLength(1);
+
+	riwayat = [...riwayat,
+		{ id: 'b', fromMe: true, body: 'Jawaban AI', timestamp: detik(0) },
+		{ id: 'c', fromMe: false, body: 'lanjut', timestamp: detik(0), replyTo: { body: 'Jawaban AI' } }];
+	await waAi.terima(masuk('1@c.us', 'lanjut'));
+	await maju(2);
+	expect(kirim()).toHaveLength(2);
+	expect(llmPesan()).toEqual([
+		{ role: 'user', content: 'halo' },
+		{ role: 'assistant', content: 'Jawaban AI' },
+		{ role: 'user', content: '(membalas "Jawaban AI") lanjut' },
+	]);
+});
+
+test('pemilik membalas saat LLM berpikir (hanya terlihat di riwayat WAHA): batal kirim', async () => {
+	riwayat = [{ id: 'a', fromMe: false, body: 'halo', timestamp: detik(0) }];
+	llmLambat = true;
+	await waAi.terima(masuk('1@c.us', 'halo'));
+	await maju(10.5);
+	riwayat = [...riwayat, { id: 'b', fromMe: true, body: 'aku yg jawab', timestamp: detik(0) }];
+	await maju(5);
+	expect(kirim()).toHaveLength(0);
+	expect(waAi.jejakTerbaru()[0].alasan).toBe('pemilik membalas saat AI menyiapkan jawaban');
+});
+
+const alih = { alih_nomor: '62895364547298', alih_pesan: 'Nomor ini tidak aktif, hubungi {nomor}' };
+
+test('pengalihan: kontak tersimpan dengan sasaran alihkan diberi nomor baru, tanpa LLM, sekali sehari', async () => {
+	Object.assign(mockCfg, alih, { sasaran: 'alihkan' });
+	isMyContact = true;
+	await waAi.terima(masuk('628111@c.us', 'bro'));
+	await maju(11);
+	expect(kirim()).toHaveLength(1);
+	expect(JSON.parse(kirim()[0][1].body).text).toBe('Nomor ini tidak aktif, hubungi +62 895-3645-47298');
+	expect(urls().some((u) => u.includes('/chat/completions'))).toBe(false);
+	expect(waAi.jejakTerbaru()[0].jenis).toBe('dialihkan');
+
+	await waAi.terima(masuk('628111@c.us', 'bro??'));
+	await maju(11);
+	expect(kirim()).toHaveLength(1);
+	expect(waAi.jejakTerbaru()[0].alasan).toBe('nomor baru sudah diberikan hari ini');
+});
+
+test('pengalihan: nomor baru sudah diberikan sebelum restart (terlihat di riwayat WAHA) → tidak diulang', async () => {
+	Object.assign(mockCfg, alih, { sasaran: 'alihkan', diam_jam: 0 });
+	isMyContact = true;
+	riwayat = [{ id: 'a', fromMe: true, body: 'hubungi +62 895-3645-47298', timestamp: detik(60) }];
+	await waAi.terima(masuk('628111@c.us', 'bro'));
+	await maju(11);
+	expect(kirim()).toHaveLength(0);
+	expect(waAi.jejakTerbaru()[0].alasan).toBe('nomor baru sudah diberikan hari ini');
+});
+
+test('aturan per nomor menimpa sasaran', async () => {
+	Object.assign(mockCfg, alih, { aturan: { 628111: 'ai', 628222: 'diam', 628333: 'alihkan' } });
+	isMyContact = true; // sasaran asing: kontak tersimpan biasanya diam
+	for (const n of ['628111', '628222', '628333']) await waAi.terima(masuk(`${n}@c.us`, 'halo'));
+	await maju(11);
+	const k = kirim().map((c) => JSON.parse(c[1].body));
+	expect(k.map((b) => b.chatId).sort()).toEqual(['628111@c.us', '628333@c.us']);
+	expect(k.find((b) => b.chatId === '628333@c.us').text).toContain('+62 895-3645-47298');
+});
+
+test('nomor asing yang pernah dibalas pemilik ikut sasaran kontak tersimpan (alihkan)', async () => {
+	Object.assign(mockCfg, alih, { sasaran: 'alihkan' });
+	riwayat = [{ id: 'a', fromMe: true, body: 'wkwk', timestamp: detik(3 * 24 * 60) }];
+	await waAi.terima(masuk('1234567890@c.us', 'woy'));
+	await maju(11);
+	expect(kirim()).toHaveLength(1);
+	expect(JSON.parse(kirim()[0][1].body).text).toContain('+62 895-3645-47298');
+});
+
+test('mode uji: nomor uji bisa diuji dengan aturan alihkan', async () => {
+	Object.assign(mockCfg, alih, { mode: 'uji', nomor_uji: ['628111'], aturan: { 628111: 'alihkan' } });
+	await waAi.terima(masuk('628111@c.us', 'tes'));
+	await maju(11);
+	expect(JSON.parse(kirim()[0][1].body).text).toContain('+62 895-3645-47298');
 });
