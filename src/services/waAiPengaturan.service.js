@@ -1,0 +1,149 @@
+/**
+ * Pengaturan balasan AI WhatsApp pribadi (WAHA), disimpan di tabel app_settings
+ * agar bisa diubah dari halaman superadmin tanpa restart.
+ *
+ * Aman-gagal: bila database bermasalah, mode dipaksa 'mati' (ragu = diam).
+ * Env dibaca saat dipanggil (bukan saat modul dimuat) agar tes bisa mengubahnya.
+ */
+
+const prisma = require('../config/prisma');
+const logger = require('../utils/logger');
+
+const KUNCI = 'wa_ai_config';
+const CACHE_MS = 30000;
+
+// Konstanta statis, tidak bisa diubah dari halaman: jangan sisipkan tanggal/nama agar cache prefix llama-server terpakai.
+const ATURAN_TETAP = `Kamu membalas pesan WhatsApp atas nama pemilik nomor ini saat ia belum sempat membalas. Ikuti profil dan fakta di bawah.
+
+Aturan tetap:
+- Balas singkat (1–3 kalimat), santai tapi sopan seperti chat WhatsApp biasa, tanpa format Markdown.
+- Jangan pernah mengarang angka, tanggal, nama, status, harga, janji, atau keputusan. Kalau tidak yakin, katakan nanti dicek dan dibalas langsung.
+- Jangan menjanjikan apa pun atas nama pemilik nomor.
+- Kalau ditanya langsung apakah ini bot atau AI, jawab jujur bahwa ini asisten otomatis dan pemilik nomor akan membalas sendiri nanti.
+- Kalau pesan tidak pantas kamu jawab (urusan pribadi yang harus dijawab pemilik sendiri, hal sensitif, atau kamu tidak paham maksudnya), tulis persis: [DIAM]`;
+
+const PERSONA_BAWAAN = `Profil pemilik nomor:
+- Mengelola sistem informasi DPMD (Dinas Pemberdayaan Masyarakat dan Desa) Kabupaten Bogor dan sistem FORBASI.
+- Sapa lawan bicara dengan "Bapak/Ibu", kecuali dari riwayat jelas sudah akrab.
+
+Cara menjawab:
+- Sapaan saja (halo, punten, assalamualaikum, selamat pagi): balas salamnya dengan padanan yang pas ("punten" dijawab "Mangga", "assalamualaikum" dijawab "Waalaikumsalam") lalu tanyakan ada yang bisa dibantu.
+- Kendala teknis umum aplikasi (koneksi internet, ukuran foto, memperbarui aplikasi, menyimpan ulang data): beri langkah praktis.
+- Pertanyaan yang butuh data atau keputusan (status pengajuan, data desa, dana, jadwal): sampaikan akan dicek dulu, minta nama dan desa/kecamatan atau pengcab bila belum disebut.
+- Lupa sandi atau tidak bisa masuk aplikasi: tidak ada fitur atur ulang sandi sendiri; sandi disetel ulang oleh admin. Minta nama, jabatan, instansi/desa, dan aplikasi yang dipakai.
+
+Fakta DPMD Kabupaten Bogor:
+- Alamat: Jl. KSR Dadi Kusmayadi, Cibinong, Bogor, Jawa Barat 16914
+- Telepon kantor: (021) 8754102
+- Surel: dpmd@bogorkab.go.id
+- Jam layanan: Senin–Jumat, 07.30–16.00 WIB
+- Sistem informasi DPMD: https://dpmd.bogorkab.go.id
+
+Fakta FORBASI:
+- Situs resmi: https://forbasi.or.id
+- Situs Kejurnas: https://kejurnas.forbasi.or.id
+- Situs Pengurus Provinsi Jawa Barat: https://jabar.forbasi.or.id`;
+
+const digit = (x) => String(x ?? '').replace(/\D/g, '');
+
+const normalNomor = (x) => {
+	const d = digit(x);
+	return d.startsWith('0') ? `62${d.slice(1)}` : d;
+};
+
+const bawaan = () => ({
+	mode: ['mati', 'uji', 'aktif'].includes(process.env.WA_AI_MODE) ? process.env.WA_AI_MODE : 'mati',
+	// Bisa berupa lid, jadi hanya digit (tanpa ubah 0 → 62).
+	nomor_uji: String(process.env.WA_AI_NOMOR_UJI || '').split(',').map(digit).filter(Boolean),
+	sasaran: 'asing',
+	kecuali: [],
+	jeda_menit: Number(process.env.WA_AI_JEDA_MENIT) || 10,
+	jeda_lanjut_menit: 1,
+	diam_jam: 12,
+	maks_per_jam: 4,
+	persona: PERSONA_BAWAAN,
+	balasan_cadangan: 'Terima kasih, pesannya sudah saya terima. Nanti saya balas ya.',
+});
+
+const galat = (pesan) => Object.assign(new Error(pesan), { status: 400 });
+
+const bulat = (v, nama, min, max) => {
+	const n = Number(v);
+	if (v === '' || v === null || !Number.isInteger(n) || n < min || n > max) throw galat(`${nama} harus bilangan bulat ${min}–${max}`);
+	return n;
+};
+
+const daftar = (v, nama, maks) => {
+	if (!Array.isArray(v)) throw galat(`${nama} harus berupa daftar`);
+	return v.slice(0, maks + 1);
+};
+
+const validasi = (input = {}) => {
+	if (!['mati', 'uji', 'aktif'].includes(input.mode)) throw galat('mode harus mati, uji, atau aktif');
+	if (!['asing', 'semua'].includes(input.sasaran)) throw galat('sasaran harus asing atau semua');
+
+	const nomorUji = [...new Set(daftar(input.nomor_uji, 'nomor_uji', 50).map(digit).filter(Boolean))];
+	if (nomorUji.length > 50) throw galat('nomor_uji maksimal 50 nomor');
+
+	const kecuali = [...new Set(daftar(input.kecuali, 'kecuali', 5000).map(normalNomor).filter((n) => n.length >= 8 && n.length <= 16))];
+	if (kecuali.length > 5000) throw galat('kecuali maksimal 5000 nomor');
+
+	if (typeof input.persona !== 'string') throw galat('persona harus berupa teks');
+	const persona = input.persona.trim();
+	if (persona.length < 20 || persona.length > 8000) throw galat('persona harus 20–8000 karakter');
+
+	if (typeof input.balasan_cadangan !== 'string') throw galat('balasan_cadangan harus berupa teks');
+	const cadangan = input.balasan_cadangan.trim();
+	if (cadangan.length > 500) throw galat('balasan_cadangan maksimal 500 karakter');
+
+	return {
+		mode: input.mode,
+		sasaran: input.sasaran,
+		nomor_uji: nomorUji,
+		kecuali,
+		jeda_menit: bulat(input.jeda_menit, 'jeda_menit', 0, 240),
+		jeda_lanjut_menit: bulat(input.jeda_lanjut_menit, 'jeda_lanjut_menit', 0, 60),
+		diam_jam: bulat(input.diam_jam, 'diam_jam', 0, 168),
+		maks_per_jam: bulat(input.maks_per_jam, 'maks_per_jam', 1, 30),
+		persona,
+		balasan_cadangan: cadangan,
+	};
+};
+
+// shortcut: cache per proses — beberapa instance pm2 baru sinkron dalam ≤30 detik.
+let cache = null;
+
+const _resetCache = () => { cache = null; };
+
+const ambilPengaturan = async () => {
+	if (cache && cache.sampai > Date.now()) return cache.nilai;
+	try {
+		const baris = await prisma.app_settings.findUnique({ where: { setting_key: KUNCI } });
+		const nilai = baris ? { ...bawaan(), ...JSON.parse(baris.setting_value) } : bawaan();
+		cache = { nilai, sampai: Date.now() + CACHE_MS };
+		return nilai;
+	} catch (e) {
+		logger.warn(`WA AI: gagal membaca pengaturan, mode dipaksa mati: ${e.message}`);
+		return { ...bawaan(), mode: 'mati' };
+	}
+};
+
+const simpanPengaturan = async (input, userId) => {
+	const nilai = validasi({ ...(await ambilPengaturan()), ...input });
+	const oleh = userId ? BigInt(userId) : null;
+	await prisma.app_settings.upsert({
+		where: { setting_key: KUNCI },
+		update: { setting_value: JSON.stringify(nilai), updated_by_user_id: oleh, updated_at: new Date() },
+		create: {
+			setting_key: KUNCI,
+			setting_value: JSON.stringify(nilai),
+			description: 'Pengaturan balasan AI WhatsApp pribadi (WAHA)',
+			updated_by_user_id: oleh,
+			updated_at: new Date(),
+		},
+	});
+	_resetCache();
+	return nilai;
+};
+
+module.exports = { ambilPengaturan, simpanPengaturan, validasi, normalNomor, bawaan, ATURAN_TETAP, PERSONA_BAWAAN, _resetCache };
