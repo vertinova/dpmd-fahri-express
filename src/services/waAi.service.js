@@ -51,7 +51,7 @@ const muat = async (kunci) => {
 		catatan: typeof meta.catatan === 'string' ? meta.catatan : '', // ingatan AI tentang kontak ini
 		pemilikTerakhir: Number(meta.pemilikTerakhir) || 0, // waktu terakhir pemilik mengetik dari HP
 		ambilAlih: Number(meta.ambilAlih) || 0, // "Lanjutkan dengan AI": balasan pemilik sebelum ini diabaikan
-		transkrip: Array.isArray(meta.transkrip) ? meta.transkrip : [], // [{ id, ts, teks }] pesan suara terakhir
+		transkrip: Array.isArray(meta.transkrip) ? meta.transkrip : [], // [{ id, ts, teks }] transkrip suara / isi gambar terakhir
 		chatId: meta.chatId || null, // jid tujuan balasan (tempat pesan terakhir datang)
 		aksi: meta.aksi || null,
 		nomor: meta.nomor || null,
@@ -244,41 +244,82 @@ const infoKontak = async (s, nomor) => {
 	}
 };
 
-const adalahSuara = (m) => String(m?.media?.mimetype || '').startsWith('audio/') || m?.type === 'ptt' || m?._data?.type === 'ptt';
+const jenisMedia = (m) => String(m?.type || m?._data?.type || '');
+const adalahSuara = (m) => String(m?.media?.mimetype || '').startsWith('audio/') || jenisMedia(m) === 'ptt';
+// Stiker juga image/webp: bukan isi yang perlu dibaca.
+const adalahGambar = (m) => String(m?.media?.mimetype || '').startsWith('image/') && jenisMedia(m) !== 'sticker';
 
 // Teks satu pesan WAHA (webhook maupun riwayat), beserta kutipan yang dibalasnya.
-// Riwayat WAHA tidak memuat transkrip pesan suara: diambil dari s.transkrip (id, atau timestamp bila id beda bentuk).
+// Riwayat WAHA tidak memuat transkrip suara / isi gambar: diambil dari s.transkrip (id, atau timestamp bila id beda bentuk).
 const teksPesan = (m, s = null) => {
 	let t = String(m?.body || '').trim().slice(0, MAKS_PANJANG_PESAN);
-	if (!t && m?.hasMedia && s) t = s.transkrip.find((x) => x.id === m.id || (x.ts === m.timestamp && !m.fromMe))?.teks || '';
-	if (!t && m?.hasMedia) t = adalahSuara(m) ? '[mengirim pesan suara]' : '[mengirim lampiran tanpa teks]';
+	const tr = m?.hasMedia && s ? s.transkrip.find((x) => x.id === m.id || (x.ts === m.timestamp && !m.fromMe)) : null;
+	if (tr) t = tr.teks; // sudah memuat keterangan gambar bila ada
+	if (!t && m?.hasMedia) t = adalahSuara(m) ? '[mengirim pesan suara]' : adalahGambar(m) ? '[mengirim gambar]' : '[mengirim lampiran tanpa teks]';
 	const kutip = String(m?.replyTo?.body || '').trim().slice(0, 200);
 	return t && kutip ? `(membalas "${kutip}") ${t}` : t;
 };
 
-// --- Pesan suara: berkas dari WAHA → whisper.cpp (CT 108, env WHISPER_URL) ---
-// Voice note opus ±2 KB/detik: 1 MB ≈ 8 menit. Lebih dari itu tidak ditranskripsi.
-const MAKS_SUARA_BYTE = 1024 * 1024;
+// --- Media: berkas dari WAHA → whisper.cpp (suara) / Gemma visi (gambar), keduanya di CT 108 ---
 
-const transkripsi = async (p) => {
-	if (!process.env.WHISPER_URL || !adalahSuara(p)) return null;
+const unduhMedia = async (p, maksByte) => {
 	let media = p.media;
 	if (!media?.url && p.id) {
 		// Webhook tanpa media: minta WAHA mengunduhnya.
 		const chatJid = p.fromMe ? p.to : p.from;
 		media = (await wahaGet(`/api/${session()}/chats/${encodeURIComponent(chatJid)}/messages/${encodeURIComponent(p.id)}?downloadMedia=true`))?.media;
 	}
-	if (!media?.url) throw new Error('berkas suara tidak tersedia dari WAHA');
+	if (!media?.url) throw new Error('berkas tidak tersedia dari WAHA');
 	// WAHA menulis URL berkas dengan host internalnya sendiri (localhost:3000).
 	const r = await fetch(`${process.env.WAHA_URL}${new URL(media.url).pathname}`, {
 		headers: { 'X-Api-Key': process.env.WAHA_API_KEY || '' },
 		signal: AbortSignal.timeout(30000),
 	});
-	if (!r.ok) throw new Error(`unduh suara HTTP ${r.status}`);
+	if (!r.ok) throw new Error(`unduh media HTTP ${r.status}`);
 	const isi = Buffer.from(await r.arrayBuffer());
-	if (isi.length > MAKS_SUARA_BYTE) throw new Error('pesan suara terlalu panjang');
+	if (isi.length > maksByte) throw new Error('berkas terlalu besar');
+	return { isi, mimetype: media.mimetype || '' };
+};
+
+// Voice note opus ±2 KB/detik: 1 MB ≈ 8 menit. Lebih dari itu tidak ditranskripsi.
+const MAKS_SUARA_BYTE = 1024 * 1024;
+const MAKS_GAMBAR_BYTE = 5 * 1024 * 1024;
+
+// Gambar → teks untuk alur biasa. GEMA_VISI_URL = llama-server terpisah dengan --mmproj (gema-visi :8092),
+// supaya Gema tidak di-restart dan cache-reuse-nya tetap jalan. Gagal = tetap "[mengirim gambar]".
+const jelaskanGambar = async (p) => {
+	if (!process.env.GEMA_VISI_URL || !adalahGambar(p)) return null;
+	const { isi, mimetype } = await unduhMedia(p, MAKS_GAMBAR_BYTE);
+	const headers = { 'Content-Type': 'application/json' };
+	if (process.env.GEMA_LLM_KEY) headers.Authorization = `Bearer ${process.env.GEMA_LLM_KEY}`;
+	const r = await fetch(`${process.env.GEMA_VISI_URL.replace(/\/$/, '')}/chat/completions`, {
+		method: 'POST',
+		headers,
+		body: JSON.stringify({
+			model: process.env.GEMA_LLM_MODEL || 'gemma-4-26b-a4b',
+			messages: [{
+				role: 'user',
+				content: [
+					{ type: 'text', text: 'Gambar ini dikirim seseorang lewat WhatsApp. Jelaskan dalam bahasa Indonesia, maks 4 kalimat: gambar apa (foto, screenshot aplikasi/situs, dokumen), lalu salin PERSIS teks penting yang terlihat (judul halaman, pesan error, kode, angka, status). Jangan menebak hal yang tidak terlihat.' },
+					{ type: 'image_url', image_url: { url: `data:${mimetype.split(';')[0] || 'image/jpeg'};base64,${isi.toString('base64')}` } },
+				],
+			}],
+			temperature: 0,
+			max_tokens: 250,
+			stream: false,
+			chat_template_kwargs: { enable_thinking: false },
+		}),
+		signal: AbortSignal.timeout(120000),
+	});
+	if (!r.ok) throw new Error(`visi HTTP ${r.status}`);
+	return String((await r.json())?.choices?.[0]?.message?.content || '').replace(/\s+/g, ' ').trim().slice(0, MAKS_PANJANG_PESAN) || null;
+};
+
+const transkripsi = async (p) => {
+	if (!process.env.WHISPER_URL || !adalahSuara(p)) return null;
+	const { isi, mimetype } = await unduhMedia(p, MAKS_SUARA_BYTE);
 	const fd = new FormData();
-	fd.append('file', new Blob([isi], { type: media.mimetype || 'audio/ogg' }), 'suara.ogg');
+	fd.append('file', new Blob([isi], { type: mimetype || 'audio/ogg' }), 'suara.ogg');
 	fd.append('language', 'id');
 	fd.append('temperature', '0');
 	fd.append('response_format', 'json');
@@ -792,6 +833,19 @@ const terima = async (body) => {
 			}
 		} catch (e) {
 			logger.warn(`WA AI: transkripsi pesan suara ${chatId} gagal: ${e.message}`);
+		}
+	}
+	// Gambar dibaca model visi (±15 dtk, berbagi slot dengan Gema): tidak saat masa diam pemilik.
+	if (adalahGambar(p) && now >= s.diamSampai) {
+		try {
+			const hasil = await jelaskanGambar(p);
+			if (hasil) {
+				const keterangan = String(p.body || '').trim() ? `${teks}\n` : '';
+				teks = `${keterangan}[gambar] ${hasil}`;
+				s.transkrip = [...s.transkrip, { id: p.id, ts: p.timestamp, teks }].slice(-10);
+			}
+		} catch (e) {
+			logger.warn(`WA AI: membaca gambar ${chatId} gagal: ${e.message}`);
 		}
 	}
 	if (!teks) return;

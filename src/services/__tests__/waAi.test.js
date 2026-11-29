@@ -937,3 +937,60 @@ describe('pesan suara', () => {
 		expect(urls().some((u) => u.includes('/api/files/'))).toBe(false);
 	});
 });
+
+describe('gambar', () => {
+	const gambar = (body = '', extra = {}) => masuk('1@c.us', body, {
+		id: 'g1', hasMedia: true, timestamp: detik(0),
+		media: { url: 'http://localhost:3000/api/files/default/g.jpeg', mimetype: 'image/jpeg' }, ...extra,
+	});
+	let visiOk;
+	const panggilVisi = () => global.fetch.mock.calls.filter((c) => c[0].includes('/chat/completions') && c[1].body.includes('image_url'));
+	afterEach(() => { delete process.env.GEMA_VISI_URL; });
+	beforeEach(() => {
+		process.env.GEMA_VISI_URL = 'http://visi.test/v1';
+		visiOk = true;
+		const asli = global.fetch;
+		global.fetch = jest.fn(async (url, opsi) => {
+			if (url.includes('/api/files/')) return { ok: true, arrayBuffer: async () => new ArrayBuffer(10) };
+			if (url.includes('/chat/completions') && String(opsi?.body).includes('image_url')) {
+				return visiOk
+					? { ok: true, json: async () => ({ choices: [{ message: { content: 'Screenshot aplikasi DPMD, pesan error "Gagal mengunggah LPJ: berkas melebihi 10 MB".' } }] }) }
+					: { ok: false, status: 400, json: async () => ({}) };
+			}
+			return asli(url, opsi);
+		});
+	});
+
+	test('dibaca model visi; isi & keterangan sampai ke LLM walau riwayat WAHA hanya berisi caption', async () => {
+		riwayat = [{ id: 'g1', fromMe: false, hasMedia: true, body: 'ini kenapa ya', timestamp: detik(0) }];
+		await waAi.terima(gambar('ini kenapa ya'));
+		expect(urls()).toContain('http://waha.test/api/files/default/g.jpeg');
+		expect(JSON.parse(panggilVisi()[0][1].body).messages[0].content[1].image_url.url).toMatch(/^data:image\/jpeg;base64,/);
+		await maju(11);
+		expect(kirim()).toHaveLength(1);
+		const isi = JSON.stringify(llmPesan());
+		expect(isi).toContain('ini kenapa ya');
+		expect(isi).toContain('[gambar] Screenshot aplikasi DPMD');
+	});
+
+	test('visi gagal (tanpa mmproj): tetap diproses sebagai "[mengirim gambar]"', async () => {
+		visiOk = false;
+		await waAi.terima(gambar());
+		await maju(11);
+		expect(kirim()).toHaveLength(1);
+		expect(JSON.stringify(llmPesan())).toContain('[mengirim gambar]');
+	});
+
+	test('stiker dan masa diam pemilik: model visi tidak dipanggil', async () => {
+		await waAi.terima(gambar('', { type: 'sticker', media: { url: 'http://localhost:3000/api/files/default/s.webp', mimetype: 'image/webp' } }));
+		await waAi.terima({ event: 'message.any', payload: { from: 'me@c.us', to: '1@c.us', fromMe: true, source: 'app', body: 'sebentar' } });
+		await waAi.terima(gambar());
+		expect(panggilVisi()).toHaveLength(0);
+	});
+});
+
+test('gambar tanpa GEMA_VISI_URL: tidak diunduh, tercatat "[mengirim gambar]"', async () => {
+	await waAi.terima(masuk('1@c.us', '', { id: 'g2', hasMedia: true, media: { url: 'http://localhost:3000/api/files/default/g.jpeg', mimetype: 'image/jpeg' } }));
+	expect(urls().some((u) => u.includes('/api/files/'))).toBe(false);
+	expect((await waAi.jejakTerbaru())[0].teks).toBe('[mengirim gambar]');
+});
