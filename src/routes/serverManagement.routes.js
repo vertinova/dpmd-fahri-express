@@ -47,6 +47,7 @@ router.post('/traffic/reset', c.resetTraffic);
 router.get('/logs/sources', c.logSources);
 router.get('/logs', c.logs);
 
+router.get('/proxmox/hosts', c.pveHosts);
 router.get('/proxmox/status', c.pveStatus);
 router.get('/proxmox/overview', c.pveOverview);
 router.get('/proxmox/tasks', c.pveTasks);

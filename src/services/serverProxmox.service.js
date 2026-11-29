@@ -7,6 +7,9 @@
  * menyalakan/mematikan, serta mengatur jatah disk, RAM, dan CPU tiap aplikasi
  * — setara panel VPS di penyedia hosting.
  *
+ * Host tambahan (Proxmox lain yang bukan satu cluster) lewat PROXMOX_HOSTS_TAMBAHAN=borgxy
+ * dengan PROXMOX_BORGXY_URL/_TOKEN_ID/_TOKEN_SECRET/_VERIFY_TLS/_PROTECTED_VMIDS/_LABEL.
+ *
  * Konfigurasi lewat .env (JANGAN pakai sandi root — pakai API token):
  *   PROXMOX_URL=https://172.168.20.20:8006
  *   PROXMOX_TOKEN_ID=panel@pve!dpmd
@@ -21,29 +24,64 @@ const http = require('http');
 const logger = require('../utils/logger');
 const alerts = require('./serverAlerts.service');
 
-const cfg = () => ({
-  url: (process.env.PROXMOX_URL || '').replace(/\/+$/, ''),
-  tokenId: process.env.PROXMOX_TOKEN_ID || '',
-  secret: process.env.PROXMOX_TOKEN_SECRET || '',
-  verify: String(process.env.PROXMOX_VERIFY_TLS || 'false') === 'true',
-  selfVmid: Number(process.env.PROXMOX_SELF_VMID) || null,
-  protected: String(process.env.PROXMOX_PROTECTED_VMIDS || '')
-    .split(',').map((s) => Number(s.trim())).filter(Boolean),
-});
+const daftarVmid = (teks) => String(teks || '')
+  .split(',').map((x) => Number(x.trim())).filter(Boolean);
 
-const isConfigured = () => {
-  const c = cfg();
+/** Kode host tambahan dari PROXMOX_HOSTS_TAMBAHAN (huruf kecil, hanya [a-z0-9], 'utama' diabaikan). */
+const kodeTambahan = () => [...new Set(String(process.env.PROXMOX_HOSTS_TAMBAHAN || '')
+  .split(',').map((x) => x.trim().toLowerCase())
+  .filter((x) => /^[a-z0-9]+$/.test(x) && x !== 'utama'))];
+
+/** Konfigurasi satu host; env dibaca saat dipanggil. */
+const cfg = (host = 'utama') => {
+  if (host === 'utama') {
+    return {
+      kode: 'utama',
+      label: process.env.PROXMOX_LABEL || 'Server Utama',
+      url: (process.env.PROXMOX_URL || '').replace(/\/+$/, ''),
+      tokenId: process.env.PROXMOX_TOKEN_ID || '',
+      secret: process.env.PROXMOX_TOKEN_SECRET || '',
+      verify: String(process.env.PROXMOX_VERIFY_TLS || 'false') === 'true',
+      selfVmid: Number(process.env.PROXMOX_SELF_VMID) || null,
+      protected: daftarVmid(process.env.PROXMOX_PROTECTED_VMIDS),
+    };
+  }
+  if (!kodeTambahan().includes(host)) throw Object.assign(new Error('Host Proxmox tidak dikenal'), { status: 400 });
+  const p = `PROXMOX_${host.toUpperCase()}_`;
+  return {
+    kode: host,
+    label: process.env[`${p}LABEL`] || host,
+    url: (process.env[`${p}URL`] || '').replace(/\/+$/, ''),
+    tokenId: process.env[`${p}TOKEN_ID`] || '',
+    secret: process.env[`${p}TOKEN_SECRET`] || '',
+    verify: String(process.env[`${p}VERIFY_TLS`] || 'false') === 'true',
+    selfVmid: null, // backend tidak berjalan di host tambahan
+    protected: daftarVmid(process.env[`${p}PROTECTED_VMIDS`]),
+  };
+};
+
+const isConfigured = (host = 'utama') => {
+  const c = cfg(host);
   return !!(c.url && c.tokenId && c.secret);
 };
+
+const daftarHost = () => ['utama', ...kodeTambahan()].map((kode) => ({ kode, label: cfg(kode).label, configured: isConfigured(kode) }));
+
+/** Awalan kunci alert: host utama tetap tanpa kode agar alert lama tidak dobel. */
+const awalan = (host) => (host === 'utama' ? 'pve' : `pve:${host}`);
+/** Sufiks judul alert untuk host selain utama. */
+const tandaHost = (host) => (host === 'utama' ? '' : ` (${host})`);
 
 const agenTls = new https.Agent({ rejectUnauthorized: false, keepAlive: true });
 const agenTlsKetat = new https.Agent({ rejectUnauthorized: true, keepAlive: true });
 
 /** Panggil API Proxmox. `body` dikirim sebagai form-urlencoded. */
-const panggil = (method, jalur, body = null, { timeout = 15000 } = {}) => new Promise((resolve, reject) => {
-  const c = cfg();
-  if (!isConfigured()) {
-    reject(Object.assign(new Error('Proxmox belum dikonfigurasi (PROXMOX_URL/TOKEN di .env)'), { status: 503 }));
+const panggil = (method, jalur, body = null, { timeout = 15000 } = {}, host = 'utama') => new Promise((resolve, reject) => {
+  let c;
+  try { c = cfg(host); } catch (e) { reject(e); return; }
+  if (!isConfigured(host)) {
+    const pre = host === 'utama' ? 'PROXMOX_' : `PROXMOX_${host.toUpperCase()}_`;
+    reject(Object.assign(new Error(`Proxmox ${host} belum dikonfigurasi (${pre}URL/TOKEN di .env)`), { status: 503 }));
     return;
   }
   const u = new URL(`${c.url}/api2/json${jalur}`);
@@ -71,7 +109,7 @@ const panggil = (method, jalur, body = null, { timeout = 15000 } = {}) => new Pr
         // "Permission check failed (/vms/101, VM.Config.Options)".
         const izinKurang = (String(res.statusMessage || '').match(/\(([^)]+)\)/) || [])[1];
         const pesan = res.statusCode === 401
-          ? 'Token Proxmox ditolak (401). Periksa PROXMOX_TOKEN_ID/SECRET.'
+          ? 'Token Proxmox ditolak (401). Periksa token Proxmox di .env.'
           : res.statusCode === 403
             ? `Token Proxmox tidak punya izin untuk aksi ini${izinKurang ? ` — butuh ${izinKurang}` : ''}. Tambahkan hak tersebut ke role token di Proxmox (Datacenter → Permissions → Roles).${rinci}`
             : `Proxmox ${res.statusCode}: ${res.statusMessage}${rinci}`;
@@ -114,18 +152,20 @@ const tipeValid = (t) => (t === 'lxc' || t === 'qemu' ? t : null);
 
 /* ─────────────────────────── Baca ─────────────────────────── */
 
-let cacheRingkasan = null;
+const cacheRingkasan = new Map(); // host -> { at, nodes, guests, storages }
 
-const getOverview = async () => {
+const getOverview = async (host = 'utama') => {
+  const c = cfg(host);
   const [nodes, resources] = await Promise.all([
-    panggil('GET', '/nodes'),
-    panggil('GET', '/cluster/resources'),
+    panggil('GET', '/nodes', null, undefined, host),
+    panggil('GET', '/cluster/resources', null, undefined, host),
   ]);
 
   const detailNode = await Promise.all(nodes.map(async (n) => {
     let status = null;
-    try { status = await panggil('GET', `/nodes/${n.node}/status`); } catch { /* izin Sys.Audit mungkin tidak ada */ }
+    try { status = await panggil('GET', `/nodes/${n.node}/status`, null, undefined, host); } catch { /* izin Sys.Audit mungkin tidak ada */ }
     return {
+      host,
       node: n.node,
       status: n.status,
       cpu: Math.round((n.cpu || 0) * 1000) / 10,
@@ -146,10 +186,10 @@ const getOverview = async () => {
     };
   }));
 
-  const c = cfg();
   const guests = resources
     .filter((r) => r.type === 'lxc' || r.type === 'qemu')
     .map((r) => ({
+      host,
       vmid: r.vmid,
       name: r.name,
       type: r.type,
@@ -176,6 +216,7 @@ const getOverview = async () => {
   const storages = resources
     .filter((r) => r.type === 'storage')
     .map((r) => ({
+      host,
       storage: r.storage,
       node: r.node,
       status: r.status,
@@ -189,56 +230,58 @@ const getOverview = async () => {
   // Peringatan per aplikasi: mati, RAM/disk hampir penuh.
   for (const g of guests) {
     if (g.template) continue;
-    const kunci = `pve:${g.vmid}`;
+    const kunci = `${awalan(host)}:${g.vmid}`;
     const pakaiMem = g.maxmem ? (g.mem / g.maxmem) * 100 : 0;
     const pakaiDisk = g.maxdisk && g.type === 'lxc' ? (g.disk / g.maxdisk) * 100 : 0;
     if (g.status !== 'running') {
-      alerts.raise(`${kunci}:down`, { level: 'critical', kategori: 'proxmox', title: `Aplikasi ${g.name} mati`, message: `Container/VM ${g.vmid} (${g.name}) berstatus ${g.status}.` });
+      alerts.raise(`${kunci}:down`, { level: 'critical', kategori: 'proxmox', title: `Aplikasi ${g.name} mati${tandaHost(host)}`, message: `Container/VM ${g.vmid} (${g.name}) berstatus ${g.status}.` });
     } else {
       alerts.clear(`${kunci}:down`);
     }
     if (pakaiDisk >= 90) {
-      alerts.raise(`${kunci}:disk`, { level: pakaiDisk >= 97 ? 'critical' : 'warning', kategori: 'proxmox', title: `Disk ${g.name} hampir penuh`, message: `Disk ${g.name} terpakai ${Math.round(pakaiDisk)}%. Tambah kapasitas dari tab Semua Aplikasi.` });
+      alerts.raise(`${kunci}:disk`, { level: pakaiDisk >= 97 ? 'critical' : 'warning', kategori: 'proxmox', title: `Disk ${g.name} hampir penuh${tandaHost(host)}`, message: `Disk ${g.name} terpakai ${Math.round(pakaiDisk)}%. Tambah kapasitas dari tab Semua Aplikasi.` });
     } else {
       alerts.clear(`${kunci}:disk`);
     }
     if (pakaiMem >= 95) {
-      alerts.raise(`${kunci}:mem`, { level: 'warning', kategori: 'proxmox', title: `RAM ${g.name} hampir penuh`, message: `RAM ${g.name} terpakai ${Math.round(pakaiMem)}%.` });
+      alerts.raise(`${kunci}:mem`, { level: 'warning', kategori: 'proxmox', title: `RAM ${g.name} hampir penuh${tandaHost(host)}`, message: `RAM ${g.name} terpakai ${Math.round(pakaiMem)}%.` });
     } else {
       alerts.clear(`${kunci}:mem`);
     }
   }
   for (const s of storages) {
     const persen = s.maxdisk ? (s.disk / s.maxdisk) * 100 : 0;
-    const kunci = `pve:storage:${s.storage}`;
+    const kunci = `${awalan(host)}:storage:${s.storage}`;
     if (persen >= 85) {
-      alerts.raise(kunci, { level: persen >= 95 ? 'critical' : 'warning', kategori: 'proxmox', title: `Storage ${s.storage} hampir penuh`, message: `Pool ${s.storage} di ${s.node} terpakai ${Math.round(persen)}%. Semua aplikasi di pool ini terancam tidak bisa menulis data.` });
+      alerts.raise(kunci, { level: persen >= 95 ? 'critical' : 'warning', kategori: 'proxmox', title: `Storage ${s.storage} hampir penuh${tandaHost(host)}`, message: `Pool ${s.storage} di ${s.node} terpakai ${Math.round(persen)}%. Semua aplikasi di pool ini terancam tidak bisa menulis data.` });
     } else {
       alerts.clear(kunci);
     }
   }
 
-  cacheRingkasan = { at: Date.now(), nodes: detailNode, guests, storages };
-  return cacheRingkasan;
+  const hasil = { at: Date.now(), nodes: detailNode, guests, storages };
+  cacheRingkasan.set(host, hasil);
+  return hasil;
 };
 
-const cariGuest = async (vmid) => {
+const cariGuest = async (vmid, host = 'utama') => {
   const id = Number(vmid);
   if (!Number.isInteger(id) || id <= 0) throw Object.assign(new Error('VMID tidak valid'), { status: 400 });
-  const ringkas = cacheRingkasan && Date.now() - cacheRingkasan.at < 30000 ? cacheRingkasan : await getOverview();
+  const cache = cacheRingkasan.get(host);
+  const ringkas = cache && Date.now() - cache.at < 30000 ? cache : await getOverview(host);
   const g = ringkas.guests.find((x) => x.vmid === id);
   if (!g) throw Object.assign(new Error(`Container/VM ${id} tidak ditemukan`), { status: 404 });
   return g;
 };
 
-const getGuest = async (vmid) => {
-  const g = await cariGuest(vmid);
+const getGuest = async (vmid, host = 'utama') => {
+  const g = await cariGuest(vmid, host);
   const dasar = `/nodes/${g.node}/${g.type}/${g.vmid}`;
   const [config, current, snapshots, tugas] = await Promise.all([
-    panggil('GET', `${dasar}/config`).catch(() => ({})),
-    panggil('GET', `${dasar}/status/current`).catch(() => null),
-    panggil('GET', `${dasar}/snapshot`).catch(() => []),
-    panggil('GET', `/nodes/${g.node}/tasks?vmid=${g.vmid}&limit=15`).catch(() => []),
+    panggil('GET', `${dasar}/config`, null, undefined, host).catch(() => ({})),
+    panggil('GET', `${dasar}/status/current`, null, undefined, host).catch(() => null),
+    panggil('GET', `${dasar}/snapshot`, null, undefined, host).catch(() => []),
+    panggil('GET', `/nodes/${g.node}/tasks?vmid=${g.vmid}&limit=15`, null, undefined, host).catch(() => []),
   ]);
 
   const disks = [];
@@ -282,17 +325,17 @@ const getGuest = async (vmid) => {
 
 const RRD_RANGE = { hour: 'hour', day: 'day', week: 'week', month: 'month', year: 'year' };
 
-const getRrd = async (vmid, timeframe = 'hour') => {
+const getRrd = async (vmid, timeframe = 'hour', host = 'utama') => {
   const tf = RRD_RANGE[timeframe] || 'hour';
   let jalur;
   if (vmid === 'node') {
-    const nodes = await panggil('GET', '/nodes');
+    const nodes = await panggil('GET', '/nodes', null, undefined, host);
     jalur = `/nodes/${nodes[0].node}/rrddata?timeframe=${tf}&cf=AVERAGE`;
   } else {
-    const g = await cariGuest(vmid);
+    const g = await cariGuest(vmid, host);
     jalur = `/nodes/${g.node}/${g.type}/${g.vmid}/rrddata?timeframe=${tf}&cf=AVERAGE`;
   }
-  const data = await panggil('GET', jalur);
+  const data = await panggil('GET', jalur, null, undefined, host);
   return (data || []).filter((p) => p.time).map((p) => ({
     t: p.time * 1000,
     cpu: p.cpu !== undefined ? Math.round(p.cpu * 1000) / 10 : null,
@@ -308,11 +351,11 @@ const getRrd = async (vmid, timeframe = 'hour') => {
   }));
 };
 
-const getTasks = async () => {
-  const nodes = await panggil('GET', '/nodes');
-  const semua = await Promise.all(nodes.map((n) => panggil('GET', `/nodes/${n.node}/tasks?limit=40`).catch(() => [])));
+const getTasks = async (host = 'utama') => {
+  const nodes = await panggil('GET', '/nodes', null, undefined, host);
+  const semua = await Promise.all(nodes.map((n) => panggil('GET', `/nodes/${n.node}/tasks?limit=40`, null, undefined, host).catch(() => [])));
   return semua.flat()
-    .map((t) => ({ node: t.node, type: t.type, id: t.id, status: t.status, user: t.user, start: t.starttime ? new Date(t.starttime * 1000) : null, end: t.endtime ? new Date(t.endtime * 1000) : null }))
+    .map((t) => ({ host, node: t.node, type: t.type, id: t.id, status: t.status, user: t.user, start: t.starttime ? new Date(t.starttime * 1000) : null, end: t.endtime ? new Date(t.endtime * 1000) : null }))
     .sort((a, b) => (b.start || 0) - (a.start || 0))
     .slice(0, 60);
 };
@@ -321,16 +364,16 @@ const getTasks = async () => {
 
 const AKSI_DAYA = ['start', 'shutdown', 'reboot', 'stop'];
 
-const powerAction = async (vmid, aksi) => {
+const powerAction = async (vmid, aksi, host = 'utama') => {
   if (!AKSI_DAYA.includes(aksi)) throw Object.assign(new Error('Aksi tidak dikenal'), { status: 400 });
-  const g = await cariGuest(vmid);
+  const g = await cariGuest(vmid, host);
   if (g.protected && aksi !== 'start') {
     throw Object.assign(new Error(g.is_self
       ? 'Container ini menjalankan panel yang sedang Anda buka. Mematikan/me-reboot-nya dari sini akan memutus panel. Lakukan dari Proxmox langsung.'
       : `${g.name} ditandai terlindungi (PROXMOX_PROTECTED_VMIDS) sehingga tidak bisa dimatikan dari panel.`), { status: 400 });
   }
-  const upid = await panggil('POST', `/nodes/${g.node}/${g.type}/${g.vmid}/status/${aksi}`, aksi === 'shutdown' ? { timeout: 120 } : null);
-  cacheRingkasan = null;
+  const upid = await panggil('POST', `/nodes/${g.node}/${g.type}/${g.vmid}/status/${aksi}`, aksi === 'shutdown' ? { timeout: 120 } : null, undefined, host);
+  cacheRingkasan.delete(host);
   return { upid, guest: g };
 };
 
@@ -342,29 +385,29 @@ const SATUAN = { G: 1024 ** 3, M: 1024 ** 2 };
  * jatuh ke cabang "opsi lain" di check_ct_modify_config_perm), jadi role token
  * wajib punya hak itu selain VM.Config.Disk & Datastore.AllocateSpace.
  */
-const resizeDisk = async (vmid, diskKey, tambahGb) => {
-  const g = await cariGuest(vmid);
+const resizeDisk = async (vmid, diskKey, tambahGb, host = 'utama') => {
+  const g = await cariGuest(vmid, host);
   const tambah = Number(tambahGb);
   if (!Number.isFinite(tambah) || tambah < 1 || tambah > 2048) throw Object.assign(new Error('Tambahan disk harus 1–2048 GB'), { status: 400 });
   if (!/^(rootfs|mp\d+|scsi\d+|virtio\d+|sata\d+|ide\d+)$/.test(diskKey)) throw Object.assign(new Error('Disk tidak valid'), { status: 400 });
 
   // Pastikan pool penyimpanannya masih punya ruang.
-  const detail = await getGuest(vmid);
+  const detail = await getGuest(vmid, host);
   const disk = detail.disks.find((d) => d.key === diskKey);
   if (!disk) throw Object.assign(new Error(`Disk ${diskKey} tidak ditemukan`), { status: 404 });
-  const pool = cacheRingkasan?.storages.find((s) => s.storage === disk.storage && s.node === g.node);
+  const pool = cacheRingkasan.get(host)?.storages.find((s) => s.storage === disk.storage && s.node === g.node);
   if (pool && pool.maxdisk && pool.maxdisk - pool.disk < tambah * SATUAN.G) {
     throw Object.assign(new Error(`Ruang kosong di pool ${disk.storage} tidak cukup (sisa ${Math.floor((pool.maxdisk - pool.disk) / SATUAN.G)} GB).`), { status: 400 });
   }
 
-  const hasil = await panggil('PUT', `/nodes/${g.node}/${g.type}/${g.vmid}/resize`, { disk: diskKey, size: `+${Math.round(tambah)}G` }, { timeout: 120000 });
-  cacheRingkasan = null;
+  const hasil = await panggil('PUT', `/nodes/${g.node}/${g.type}/${g.vmid}/resize`, { disk: diskKey, size: `+${Math.round(tambah)}G` }, { timeout: 120000 }, host);
+  cacheRingkasan.delete(host);
   return { upid: hasil, guest: g, disk: diskKey, added_gb: Math.round(tambah), old_size: disk.size };
 };
 
 /** Ubah jatah RAM/swap/CPU. */
-const updateResources = async (vmid, { memory_mb, swap_mb, cores }) => {
-  const g = await cariGuest(vmid);
+const updateResources = async (vmid, { memory_mb, swap_mb, cores }, host = 'utama') => {
+  const g = await cariGuest(vmid, host);
   const body = {};
   if (memory_mb !== undefined && memory_mb !== null && memory_mb !== '') {
     const m = Number(memory_mb);
@@ -377,14 +420,14 @@ const updateResources = async (vmid, { memory_mb, swap_mb, cores }) => {
     body.swap = s;
   }
   if (cores !== undefined && cores !== null && cores !== '') {
-    const c = Number(cores);
-    if (!Number.isInteger(c) || c < 1 || c > 512) throw Object.assign(new Error('Jumlah core harus 1–512'), { status: 400 });
-    body.cores = c;
+    const n = Number(cores);
+    if (!Number.isInteger(n) || n < 1 || n > 512) throw Object.assign(new Error('Jumlah core harus 1–512'), { status: 400 });
+    body.cores = n;
   }
   if (!Object.keys(body).length) throw Object.assign(new Error('Tidak ada perubahan'), { status: 400 });
   // LXC: PUT config berlaku langsung (hotplug). QEMU: POST config, sebagian butuh reboot.
-  await panggil(g.type === 'lxc' ? 'PUT' : 'POST', `/nodes/${g.node}/${g.type}/${g.vmid}/config`, body);
-  cacheRingkasan = null;
+  await panggil(g.type === 'lxc' ? 'PUT' : 'POST', `/nodes/${g.node}/${g.type}/${g.vmid}/config`, body, undefined, host);
+  cacheRingkasan.delete(host);
   return { guest: g, changes: body, needs_reboot: g.type === 'qemu' };
 };
 
@@ -393,31 +436,34 @@ const updateResources = async (vmid, { memory_mb, swap_mb, cores }) => {
 const NAMA_SNAPSHOT = /^[A-Za-z][A-Za-z0-9_]{1,39}$/;
 const iso = (detik) => (detik ? new Date(detik * 1000).toISOString() : null);
 
-let cacheBackup = null; // { at, data }
-let volumeBackup = []; // daftar datar semua volume backup { volid, storage, node } untuk validasi hapus
+const cacheBackup = new Map(); // host -> { at, data }
+const volumeBackup = new Map(); // host -> daftar datar volume backup { volid, storage, node } untuk validasi hapus
 
-const listBackups = async ({ segar = false } = {}) => {
-  if (!segar && cacheBackup && Date.now() - cacheBackup.at < 30000) return cacheBackup.data;
-  const ringkas = !segar && cacheRingkasan && Date.now() - cacheRingkasan.at < 30000 ? cacheRingkasan : await getOverview();
+const listBackups = async ({ segar = false } = {}, host = 'utama') => {
+  const cb = cacheBackup.get(host);
+  if (!segar && cb && Date.now() - cb.at < 30000) return cb.data;
+  const cr = cacheRingkasan.get(host);
+  const ringkas = !segar && cr && Date.now() - cr.at < 30000 ? cr : await getOverview(host);
   const guests = ringkas.guests.filter((g) => !g.template);
   const nodes = [...new Set(ringkas.nodes.map((n) => n.node))];
 
-  const snapshotPerGuest = await Promise.all(guests.map((g) => panggil('GET', `/nodes/${g.node}/${g.type}/${g.vmid}/snapshot`).catch(() => [])));
+  const snapshotPerGuest = await Promise.all(guests.map((g) => panggil('GET', `/nodes/${g.node}/${g.type}/${g.vmid}/snapshot`, null, undefined, host).catch(() => [])));
 
   const backupStorages = [];
   const berkas = [];
   await Promise.all(nodes.map(async (n) => {
-    const daftar = await panggil('GET', `/nodes/${n}/storage?content=backup&enabled=1`).catch(() => []);
+    const daftar = await panggil('GET', `/nodes/${n}/storage?content=backup&enabled=1`, null, undefined, host).catch(() => []);
     await Promise.all((Array.isArray(daftar) ? daftar : []).map(async (s) => {
-      backupStorages.push({ storage: s.storage, node: n, total: s.total ?? null, used: s.used ?? null, avail: s.avail ?? null });
-      const isi = await panggil('GET', `/nodes/${n}/storage/${encodeURIComponent(s.storage)}/content?content=backup`).catch(() => []);
-      for (const b of (Array.isArray(isi) ? isi : [])) berkas.push({ ...b, storage: s.storage, node: n });
+      backupStorages.push({ host, storage: s.storage, node: n, total: s.total ?? null, used: s.used ?? null, avail: s.avail ?? null });
+      const isi = await panggil('GET', `/nodes/${n}/storage/${encodeURIComponent(s.storage)}/content?content=backup`, null, undefined, host).catch(() => []);
+      for (const b of (Array.isArray(isi) ? isi : [])) berkas.push({ ...b, host, storage: s.storage, node: n });
     }));
   }));
-  volumeBackup = berkas.map((b) => ({ volid: b.volid, storage: b.storage, node: b.node }));
+  volumeBackup.set(host, berkas.map((b) => ({ volid: b.volid, storage: b.storage, node: b.node })));
 
   const hasil = {
     guests: guests.map((g, i) => ({
+      host,
       vmid: g.vmid,
       name: g.name,
       type: g.type,
@@ -431,12 +477,12 @@ const listBackups = async ({ segar = false } = {}) => {
         .sort((a, b) => String(b.snaptime || '').localeCompare(String(a.snaptime || ''))),
       backups: berkas
         .filter((b) => Number(b.vmid) === g.vmid)
-        .map((b) => ({ volid: b.volid, storage: b.storage, size: b.size ?? null, ctime: iso(b.ctime), format: b.format || null, notes: b.notes || null }))
+        .map((b) => ({ host, volid: b.volid, storage: b.storage, size: b.size ?? null, ctime: iso(b.ctime), format: b.format || null, notes: b.notes || null }))
         .sort((a, b) => String(b.ctime || '').localeCompare(String(a.ctime || ''))),
     })),
     backup_storages: backupStorages.sort((a, b) => a.storage.localeCompare(b.storage)),
   };
-  cacheBackup = { at: Date.now(), data: hasil };
+  cacheBackup.set(host, { at: Date.now(), data: hasil });
   return hasil;
 };
 
@@ -454,84 +500,91 @@ const cekNamaSnapshot = (name) => {
   return String(name);
 };
 
-const kosongkanBackup = () => { cacheBackup = null; };
+const kosongkanBackup = (host = 'utama') => { cacheBackup.delete(host); };
 
-const createSnapshot = async (vmid, { name, description } = {}) => {
-  const g = await cariGuest(vmid);
+const createSnapshot = async (vmid, { name, description } = {}, host = 'utama') => {
+  const g = await cariGuest(vmid, host);
   const nama = cekNamaSnapshot(String(name || '').trim() || namaSnapshotBawaan());
-  const upid = await panggil('POST', `/nodes/${g.node}/${g.type}/${g.vmid}/snapshot`, { snapname: nama, description: String(description || '').slice(0, 200) }, { timeout: 60000 });
-  kosongkanBackup();
+  const upid = await panggil('POST', `/nodes/${g.node}/${g.type}/${g.vmid}/snapshot`, { snapname: nama, description: String(description || '').slice(0, 200) }, { timeout: 60000 }, host);
+  kosongkanBackup(host);
   return { upid, name: nama, guest: g };
 };
 
-const rollbackSnapshot = async (vmid, name) => {
-  const g = await cariGuest(vmid);
+const rollbackSnapshot = async (vmid, name, host = 'utama') => {
+  const g = await cariGuest(vmid, host);
   if (g.protected) {
     throw Object.assign(new Error(g.is_self
       ? 'Container ini menjalankan panel yang sedang Anda buka. Rollback snapshot-nya dari sini akan memutus panel. Lakukan dari Proxmox langsung.'
       : `${g.name} ditandai terlindungi (PROXMOX_PROTECTED_VMIDS) sehingga tidak bisa di-rollback dari panel.`), { status: 400 });
   }
   const nama = cekNamaSnapshot(name);
-  const upid = await panggil('POST', `/nodes/${g.node}/${g.type}/${g.vmid}/snapshot/${encodeURIComponent(nama)}/rollback`, g.status === 'running' ? { start: 1 } : null, { timeout: 60000 });
-  cacheRingkasan = null;
-  kosongkanBackup();
+  const upid = await panggil('POST', `/nodes/${g.node}/${g.type}/${g.vmid}/snapshot/${encodeURIComponent(nama)}/rollback`, g.status === 'running' ? { start: 1 } : null, { timeout: 60000 }, host);
+  cacheRingkasan.delete(host);
+  kosongkanBackup(host);
   return { upid, guest: g };
 };
 
-const deleteSnapshot = async (vmid, name) => {
-  const g = await cariGuest(vmid);
+const deleteSnapshot = async (vmid, name, host = 'utama') => {
+  const g = await cariGuest(vmid, host);
   const nama = cekNamaSnapshot(name);
-  const upid = await panggil('DELETE', `/nodes/${g.node}/${g.type}/${g.vmid}/snapshot/${encodeURIComponent(nama)}`, null, { timeout: 60000 });
-  kosongkanBackup();
+  const upid = await panggil('DELETE', `/nodes/${g.node}/${g.type}/${g.vmid}/snapshot/${encodeURIComponent(nama)}`, null, { timeout: 60000 }, host);
+  kosongkanBackup(host);
   return { upid, guest: g };
 };
 
-const createVzdump = async (vmid, { storage, notes } = {}) => {
-  const g = await cariGuest(vmid);
-  const { backup_storages: daftar } = await listBackups();
+const createVzdump = async (vmid, { storage, notes } = {}, host = 'utama') => {
+  const g = await cariGuest(vmid, host);
+  const { backup_storages: daftar } = await listBackups({}, host);
   if (!daftar.some((s) => s.storage === storage && s.node === g.node)) {
     throw Object.assign(new Error('Storage backup tidak valid untuk node ini'), { status: 400 });
   }
   const catatan = String(notes || '').replace(/[\r\n]+/g, ' ').trim().slice(0, 200) || 'Dari panel DPMD';
-  const upid = await panggil('POST', `/nodes/${g.node}/vzdump`, { vmid: g.vmid, storage, mode: 'snapshot', compress: 'zstd', 'notes-template': catatan }, { timeout: 60000 });
-  kosongkanBackup();
+  const upid = await panggil('POST', `/nodes/${g.node}/vzdump`, { vmid: g.vmid, storage, mode: 'snapshot', compress: 'zstd', 'notes-template': catatan }, { timeout: 60000 }, host);
+  kosongkanBackup(host);
   return { upid, guest: g };
 };
 
-const deleteBackupVolume = async (volid) => {
+const deleteBackupVolume = async (volid, host = 'utama') => {
   // Hanya volume yang terdaftar sebagai content=backup yang boleh dihapus.
-  await listBackups({ segar: true });
-  const v = volumeBackup.find((x) => x.volid === volid);
+  await listBackups({ segar: true }, host);
+  const v = (volumeBackup.get(host) || []).find((x) => x.volid === volid);
   if (!volid || !v) throw Object.assign(new Error('Berkas backup tidak ditemukan'), { status: 404 });
-  await panggil('DELETE', `/nodes/${v.node}/storage/${encodeURIComponent(v.storage)}/content/${encodeURIComponent(v.volid)}`, null, { timeout: 60000 });
-  kosongkanBackup();
+  await panggil('DELETE', `/nodes/${v.node}/storage/${encodeURIComponent(v.storage)}/content/${encodeURIComponent(v.volid)}`, null, { timeout: 60000 }, host);
+  kosongkanBackup(host);
   return { ok: true };
 };
 
-const testConnection = async () => {
-  const v = await panggil('GET', '/version');
+const testConnection = async (host = 'utama') => {
+  const v = await panggil('GET', '/version', null, undefined, host);
   return { version: v?.version, release: v?.release, repoid: v?.repoid };
 };
 
 let started = false;
 const start = () => {
-  if (started || !isConfigured()) return;
+  if (started) return;
+  const aktif = daftarHost().filter((h) => h.configured);
+  if (!aktif.length) return;
   started = true;
   // Dicek di latar supaya peringatan (aplikasi mati, disk penuh) muncul
-  // walau halaman tidak sedang dibuka.
-  const cek = () => getOverview().catch((e) => {
-    alerts.raise('pve:api', { level: 'warning', kategori: 'proxmox', title: 'Proxmox tidak terjangkau', message: e.message });
-  }).then((r) => { if (r) alerts.clear('pve:api'); });
-  setTimeout(cek, 25000).unref();
-  setInterval(cek, 2 * 60000).unref();
+  // walau halaman tidak sedang dibuka. Tiap host punya alert api sendiri.
+  for (const { kode } of aktif) {
+    const kunciApi = `${awalan(kode)}:api`;
+    const judul = kode === 'utama' ? 'Proxmox tidak terjangkau' : `Proxmox ${kode} tidak terjangkau`;
+    const cek = () => getOverview(kode).catch((e) => {
+      alerts.raise(kunciApi, { level: 'warning', kategori: 'proxmox', title: judul, message: e.message });
+    }).then((r) => { if (r) alerts.clear(kunciApi); });
+    setTimeout(cek, 25000).unref();
+    setInterval(cek, 2 * 60000).unref();
+  }
   logger.info('🖥️  Integrasi Proxmox aktif');
 };
 
 module.exports = {
   isConfigured,
-  getConfigInfo: () => {
-    const c = cfg();
-    return { configured: isConfigured(), url: c.url || null, token_id: c.tokenId || null, verify_tls: c.verify, self_vmid: c.selfVmid, protected: c.protected };
+  daftarHost,
+  getConfigInfo: (host = 'utama') => {
+    const c = cfg(host);
+    return { kode: c.kode, label: c.label, configured: isConfigured(host), url: c.url || null, token_id: c.tokenId || null, verify_tls: c.verify, self_vmid: c.selfVmid, protected: c.protected };
   },
   testConnection,
   getOverview,

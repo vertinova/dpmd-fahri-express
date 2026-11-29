@@ -526,11 +526,27 @@ const proxmox = require('../services/serverProxmox.service');
 
 const gagalPve = (res, error) => gagal(res, error, error.status && error.status < 500 ? error.status : error.status === 503 ? 503 : 502);
 
+/** Kode host dari ?host= (bawaan 'utama'); kode tak dikenal ditolak 400 oleh cfg di service. */
+const hostDari = (req) => String(req.query.host || 'utama').trim().toLowerCase();
+
+/** Awalan teks audit: kosong untuk host utama, `[kode] ` untuk host lain. */
+const tandaAudit = (host) => (host === 'utama' ? '' : `[${host}] `);
+
+exports.pveHosts = (req, res) => {
+  res.json({ success: true, data: proxmox.daftarHost() });
+};
+
 exports.pveStatus = async (req, res) => {
-  const info = proxmox.getConfigInfo();
+  const host = hostDari(req);
+  let info;
+  try {
+    info = proxmox.getConfigInfo(host);
+  } catch (error) {
+    return gagalPve(res, error);
+  }
   if (!info.configured) return res.json({ success: true, data: { ...info, connected: false } });
   try {
-    const versi = await proxmox.testConnection();
+    const versi = await proxmox.testConnection(host);
     res.json({ success: true, data: { ...info, connected: true, ...versi } });
   } catch (error) {
     res.json({ success: true, data: { ...info, connected: false, error: error.message } });
@@ -539,7 +555,7 @@ exports.pveStatus = async (req, res) => {
 
 exports.pveOverview = async (req, res) => {
   try {
-    res.json({ success: true, data: await proxmox.getOverview() });
+    res.json({ success: true, data: await proxmox.getOverview(hostDari(req)) });
   } catch (error) {
     gagalPve(res, error);
   }
@@ -547,7 +563,7 @@ exports.pveOverview = async (req, res) => {
 
 exports.pveGuest = async (req, res) => {
   try {
-    res.json({ success: true, data: await proxmox.getGuest(req.params.vmid) });
+    res.json({ success: true, data: await proxmox.getGuest(req.params.vmid, hostDari(req)) });
   } catch (error) {
     gagalPve(res, error);
   }
@@ -555,7 +571,7 @@ exports.pveGuest = async (req, res) => {
 
 exports.pveRrd = async (req, res) => {
   try {
-    res.json({ success: true, data: await proxmox.getRrd(req.params.vmid, String(req.query.timeframe || 'hour')) });
+    res.json({ success: true, data: await proxmox.getRrd(req.params.vmid, String(req.query.timeframe || 'hour'), hostDari(req)) });
   } catch (error) {
     gagalPve(res, error);
   }
@@ -563,7 +579,7 @@ exports.pveRrd = async (req, res) => {
 
 exports.pveTasks = async (req, res) => {
   try {
-    res.json({ success: true, data: await proxmox.getTasks() });
+    res.json({ success: true, data: await proxmox.getTasks(hostDari(req)) });
   } catch (error) {
     gagalPve(res, error);
   }
@@ -575,7 +591,7 @@ exports.pveTasks = async (req, res) => {
  * yang bersebelahan, misalnya mematikan Gate alih-alih aplikasi uji.
  */
 const cekKonfirmasi = async (req) => {
-  const detail = await proxmox.getGuest(req.params.vmid);
+  const detail = await proxmox.getGuest(req.params.vmid, hostDari(req));
   if (String(req.body?.confirm_name || '').trim() !== String(detail.name)) {
     throw Object.assign(new Error(`Ketik nama aplikasi "${detail.name}" untuk konfirmasi.`), { status: 400 });
   }
@@ -586,8 +602,8 @@ exports.pvePower = async (req, res) => {
   try {
     const aksi = req.params.action;
     if (aksi !== 'start') await cekKonfirmasi(req);
-    const hasil = await proxmox.powerAction(req.params.vmid, aksi);
-    audit(req, 'update', hasil.guest.name, `Proxmox ${aksi} ${hasil.guest.type} ${hasil.guest.vmid} (${hasil.guest.name})`);
+    const hasil = await proxmox.powerAction(req.params.vmid, aksi, hostDari(req));
+    audit(req, 'update', hasil.guest.name, `Proxmox ${tandaAudit(hostDari(req))}${aksi} ${hasil.guest.type} ${hasil.guest.vmid} (${hasil.guest.name})`);
     res.json({ success: true, message: `Perintah ${aksi} dikirim ke ${hasil.guest.name}.`, data: { upid: hasil.upid } });
   } catch (error) {
     gagalPve(res, error);
@@ -597,8 +613,8 @@ exports.pvePower = async (req, res) => {
 exports.pveResize = async (req, res) => {
   try {
     await cekKonfirmasi(req);
-    const hasil = await proxmox.resizeDisk(req.params.vmid, String(req.body?.disk || ''), req.body?.add_gb);
-    audit(req, 'update', hasil.guest.name, `Menambah disk ${hasil.disk} ${hasil.guest.name} sebesar ${hasil.added_gb} GB (sebelumnya ${hasil.old_size})`);
+    const hasil = await proxmox.resizeDisk(req.params.vmid, String(req.body?.disk || ''), req.body?.add_gb, hostDari(req));
+    audit(req, 'update', hasil.guest.name, `${tandaAudit(hostDari(req))}Menambah disk ${hasil.disk} ${hasil.guest.name} sebesar ${hasil.added_gb} GB (sebelumnya ${hasil.old_size})`);
     res.json({ success: true, message: `Disk ${hasil.disk} ${hasil.guest.name} ditambah ${hasil.added_gb} GB.`, data: hasil });
   } catch (error) {
     gagalPve(res, error);
@@ -609,8 +625,8 @@ exports.pveResources = async (req, res) => {
   try {
     await cekKonfirmasi(req);
     const { memory_mb, swap_mb, cores } = req.body || {};
-    const hasil = await proxmox.updateResources(req.params.vmid, { memory_mb, swap_mb, cores });
-    audit(req, 'update', hasil.guest.name, `Mengubah sumber daya ${hasil.guest.name}: ${JSON.stringify(hasil.changes)}`, hasil.changes);
+    const hasil = await proxmox.updateResources(req.params.vmid, { memory_mb, swap_mb, cores }, hostDari(req));
+    audit(req, 'update', hasil.guest.name, `${tandaAudit(hostDari(req))}Mengubah sumber daya ${hasil.guest.name}: ${JSON.stringify(hasil.changes)}`, hasil.changes);
     res.json({
       success: true,
       message: `Sumber daya ${hasil.guest.name} diperbarui.${hasil.needs_reboot ? ' VM perlu di-reboot agar sebagian perubahan berlaku.' : ''}`,
@@ -631,13 +647,21 @@ const prisma = require('../config/prisma');
 const { DEPLOY_REPOS } = require('../config/serverManagement');
 
 exports.backups = async (req, res) => {
-  const mysql = backupSvc.listMysql();
+  const host = hostDari(req);
+  // Dump MySQL lokal hanya relevan untuk host utama.
+  const mysql = host === 'utama' ? backupSvc.listMysql() : null;
   const kosong = { guests: [], backup_storages: [] };
-  if (!proxmox.getConfigInfo().configured) {
+  let info;
+  try {
+    info = proxmox.getConfigInfo(host);
+  } catch (error) {
+    return gagalPve(res, error);
+  }
+  if (!info.configured) {
     return res.json({ success: true, data: { proxmox: { configured: false, error: null }, ...kosong, mysql } });
   }
   try {
-    const hasil = await proxmox.listBackups({ segar: req.query.refresh === '1' });
+    const hasil = await proxmox.listBackups({ segar: req.query.refresh === '1' }, host);
     res.json({ success: true, data: { proxmox: { configured: true, error: null }, ...hasil, mysql } });
   } catch (error) {
     res.json({ success: true, data: { proxmox: { configured: true, error: error.message }, ...kosong, mysql } });
@@ -646,8 +670,8 @@ exports.backups = async (req, res) => {
 
 exports.createSnapshot = async (req, res) => {
   try {
-    const hasil = await proxmox.createSnapshot(req.params.vmid, { name: req.body?.name, description: req.body?.description });
-    audit(req, 'create', hasil.guest.name, `Snapshot "${hasil.name}" dibuat untuk ${hasil.guest.name} (${hasil.guest.vmid})`);
+    const hasil = await proxmox.createSnapshot(req.params.vmid, { name: req.body?.name, description: req.body?.description }, hostDari(req));
+    audit(req, 'create', hasil.guest.name, `${tandaAudit(hostDari(req))}Snapshot "${hasil.name}" dibuat untuk ${hasil.guest.name} (${hasil.guest.vmid})`);
     res.json({ success: true, data: { upid: hasil.upid, name: hasil.name } });
   } catch (error) {
     gagalPve(res, error);
@@ -658,8 +682,8 @@ exports.rollbackSnapshot = async (req, res) => {
   try {
     const vmid = req.params.vmid;
     if (String(req.body?.konfirmasi) !== String(vmid)) return gagal(res, new Error('Ketik VMID untuk konfirmasi'), 400);
-    const hasil = await proxmox.rollbackSnapshot(vmid, req.params.name);
-    audit(req, 'update', hasil.guest.name, `Rollback snapshot "${req.params.name}" pada ${hasil.guest.name} (${hasil.guest.vmid})`);
+    const hasil = await proxmox.rollbackSnapshot(vmid, req.params.name, hostDari(req));
+    audit(req, 'update', hasil.guest.name, `${tandaAudit(hostDari(req))}Rollback snapshot "${req.params.name}" pada ${hasil.guest.name} (${hasil.guest.vmid})`);
     res.json({ success: true, data: { upid: hasil.upid } });
   } catch (error) {
     gagalPve(res, error);
@@ -668,8 +692,8 @@ exports.rollbackSnapshot = async (req, res) => {
 
 exports.deleteSnapshot = async (req, res) => {
   try {
-    const hasil = await proxmox.deleteSnapshot(req.params.vmid, req.params.name);
-    audit(req, 'delete', hasil.guest.name, `Hapus snapshot "${req.params.name}" pada ${hasil.guest.name} (${hasil.guest.vmid})`);
+    const hasil = await proxmox.deleteSnapshot(req.params.vmid, req.params.name, hostDari(req));
+    audit(req, 'delete', hasil.guest.name, `${tandaAudit(hostDari(req))}Hapus snapshot "${req.params.name}" pada ${hasil.guest.name} (${hasil.guest.vmid})`);
     res.json({ success: true, data: { upid: hasil.upid } });
   } catch (error) {
     gagalPve(res, error);
@@ -679,8 +703,8 @@ exports.deleteSnapshot = async (req, res) => {
 exports.createVzdump = async (req, res) => {
   try {
     const storageDipilih = String(req.body?.storage || '');
-    const hasil = await proxmox.createVzdump(req.params.vmid, { storage: storageDipilih, notes: req.body?.notes });
-    audit(req, 'create', hasil.guest.name, `Backup penuh ${hasil.guest.name} (${hasil.guest.vmid}) ke ${storageDipilih}`);
+    const hasil = await proxmox.createVzdump(req.params.vmid, { storage: storageDipilih, notes: req.body?.notes }, hostDari(req));
+    audit(req, 'create', hasil.guest.name, `${tandaAudit(hostDari(req))}Backup penuh ${hasil.guest.name} (${hasil.guest.vmid}) ke ${storageDipilih}`);
     res.json({ success: true, data: { upid: hasil.upid } });
   } catch (error) {
     gagalPve(res, error);
@@ -690,8 +714,8 @@ exports.createVzdump = async (req, res) => {
 exports.deleteBackupVolume = async (req, res) => {
   try {
     const volid = String(req.body?.volid || '');
-    const hasil = await proxmox.deleteBackupVolume(volid);
-    audit(req, 'delete', 'backup', `Hapus berkas backup ${volid}`);
+    const hasil = await proxmox.deleteBackupVolume(volid, hostDari(req));
+    audit(req, 'delete', 'backup', `${tandaAudit(hostDari(req))}Hapus berkas backup ${volid}`);
     res.json({ success: true, data: hasil });
   } catch (error) {
     gagalPve(res, error);
