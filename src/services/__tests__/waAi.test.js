@@ -3,6 +3,8 @@ jest.mock('../../utils/logger', () => ({ info: jest.fn(), warn: jest.fn(), error
 const waAi = require('../waAi.service');
 
 let isMyContact;
+let nama;
+let lidPn;
 let llmOk;
 let contactsError;
 
@@ -22,13 +24,18 @@ beforeEach(() => {
 	});
 	delete process.env.WA_AI_NOMOR_UJI;
 	isMyContact = false;
+	nama = '';
+	lidPn = '628555@c.us';
 	llmOk = true;
 	contactsError = false;
 	waAi._reset();
 	global.fetch = jest.fn(async (url) => {
+		if (url.includes('/lids/')) return { ok: true, json: async () => ({ lid: 'x@lid', pn: lidPn }) };
 		if (url.includes('/api/contacts')) {
 			if (contactsError) throw new Error('jaringan putus');
-			return { ok: true, json: async () => ({ isMyContact }) };
+			// GOWS: tanpa isMyContact, hanya name/pushname.
+			const isi = isMyContact === undefined ? { name: nama, pushname: 'Profil' } : { isMyContact };
+			return { ok: true, json: async () => ({ id: 'x@c.us', ...isi }) };
 		}
 		if (url.includes('/chat/completions')) {
 			return llmOk
@@ -143,4 +150,41 @@ test('mode uji: hanya nomor uji, tanpa cek kontak', async () => {
 	const k = kirim();
 	expect(k).toHaveLength(1);
 	expect(JSON.parse(k[0][1].body).chatId).toBe('628111@c.us');
+});
+
+test('GOWS: kontak ber-name tidak dibalas, tanpa name dibalas', async () => {
+	isMyContact = undefined;
+	nama = 'Ibu';
+	await waAi.terima(masuk('628111@c.us', 'halo'));
+	await maju(11);
+	expect(kirim()).toHaveLength(0);
+
+	nama = '';
+	await waAi.terima(masuk('628222@c.us', 'halo'));
+	await maju(11);
+	expect(kirim()).toHaveLength(1);
+});
+
+test('@lid: dipetakan ke nomor sebelum cek kontak', async () => {
+	isMyContact = undefined;
+	nama = 'Kakak';
+	await waAi.terima(masuk('111@lid', 'halo'));
+	await maju(11);
+	expect(urls().some((u) => u.includes('/lids/111%40lid'))).toBe(true);
+	expect(urls().some((u) => u.includes('contactId=628555%40c.us'))).toBe(true);
+	expect(kirim()).toHaveLength(0);
+
+	nama = '';
+	await waAi.terima(masuk('222@lid', 'halo'));
+	await maju(11);
+	expect(kirim()).toHaveLength(1);
+	expect(JSON.parse(kirim()[0][1].body).chatId).toBe('222@lid');
+});
+
+test('@lid yang tidak bisa dipetakan: diam', async () => {
+	isMyContact = undefined;
+	lidPn = null;
+	await waAi.terima(masuk('333@lid', 'halo'));
+	await maju(11);
+	expect(kirim()).toHaveLength(0);
 });

@@ -58,19 +58,31 @@ const waha = (path, body) => fetch(`${process.env.WAHA_URL}${path}`, {
 	signal: AbortSignal.timeout(15000),
 });
 
+const wahaGet = async (path) => {
+	const r = await fetch(`${process.env.WAHA_URL}${path}`, {
+		headers: { 'X-Api-Key': process.env.WAHA_API_KEY || '' },
+		signal: AbortSignal.timeout(15000),
+	});
+	if (!r.ok) throw new Error(`HTTP ${r.status}`);
+	return r.json();
+};
+
 // true/false bila pasti, null bila tidak tahu (error/respons aneh) — null tidak di-cache.
+// Mesin GOWS tidak mengisi isMyContact: penandanya `name` (nama di buku kontak HP). Kontak @lid
+// tidak pernah ber-name walau milik keluarga, jadi dipetakan ke nomor HP dulu; gagal dipetakan = diam.
 const kontakTersimpan = async (chatId) => {
 	const s = ambil(chatId);
 	const now = Date.now();
 	if (s.kontak && s.kontak.sampai > now) return s.kontak.nilai;
 	try {
-		const r = await fetch(`${process.env.WAHA_URL}/api/contacts?contactId=${encodeURIComponent(chatId)}&session=${session()}`, {
-			headers: { 'X-Api-Key': process.env.WAHA_API_KEY || '' },
-			signal: AbortSignal.timeout(15000),
-		});
-		if (!r.ok) return null;
-		const json = await r.json();
-		const nilai = json.isMyContact === false ? false : json.isMyContact === true ? true : null;
+		let id = chatId;
+		if (id.endsWith('@lid')) {
+			id = (await wahaGet(`/api/${session()}/lids/${encodeURIComponent(id)}`))?.pn;
+			if (!id) return null;
+		}
+		const json = await wahaGet(`/api/contacts?contactId=${encodeURIComponent(id)}&session=${session()}`);
+		if (typeof json?.id !== 'string') return null;
+		const nilai = typeof json.isMyContact === 'boolean' ? json.isMyContact : Boolean(String(json.name || '').trim());
 		if (typeof nilai === 'boolean') s.kontak = { nilai, sampai: now + JAM };
 		return nilai;
 	} catch (e) {
