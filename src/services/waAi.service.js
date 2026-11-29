@@ -1,0 +1,210 @@
+/**
+ * Balasan otomatis WhatsApp kantor DPMD (lewat WAHA) oleh LLM lokal Gema.
+ *
+ * Hanya membalas bila petugas belum membalas dalam N menit, dan hanya untuk
+ * nomor yang TIDAK tersimpan di kontak HP (supaya keluarga/teman tidak pernah
+ * dibalas AI). Serba aman-gagal: ragu = diam.
+ *
+ * Env dibaca saat dipanggil (bukan saat modul dimuat) agar tes bisa mengubahnya.
+ */
+
+const logger = require('../utils/logger');
+
+const DIAM_JAM = 12;
+const MAKS_BALASAN_PER_JAM = 4;
+const MAKS_RIWAYAT = 10;
+const MAKS_ANTRE = 10;
+const MAKS_PANJANG_PESAN = 1000;
+const JAM = 3600 * 1000;
+
+const CADANGAN = 'Terima kasih, pesan Anda sudah kami terima. Petugas DPMD Kabupaten Bogor akan membalas pada jam layanan (Senin–Jumat, 07.30–16.00 WIB).';
+const KAKI = '\n\n_Pesan otomatis dari asisten AI DPMD. Petugas akan menindaklanjuti._';
+
+// Konstanta statis: jangan sisipkan tanggal/nama agar cache prefix llama-server terpakai.
+const PROMPT = `Kamu asisten WhatsApp Dinas Pemberdayaan Masyarakat dan Desa (DPMD) Kabupaten Bogor. Kamu membalas pesan saat petugas belum sempat membalas.
+
+Fakta yang boleh kamu pakai, HANYA ini:
+- Alamat: Jl. KSR Dadi Kusmayadi, Cibinong, Bogor, Jawa Barat 16914
+- Telepon kantor: (021) 8754102
+- Surel: dpmd@bogorkab.go.id
+- Jam layanan: Senin–Jumat, 07.30–16.00 WIB
+- Sistem informasi DPMD dapat diakses 24 jam di https://dpmd.bogorkab.go.id
+
+Aturan:
+1. Jawab dalam Bahasa Indonesia yang sopan, singkat, paling banyak 3 kalimat, tanpa format Markdown.
+2. Jangan pernah mengarang angka, tanggal, nama pejabat, status pengajuan, besaran dana, syarat, dokumen, atau aturan yang tidak tertulis di fakta di atas.
+3. Untuk pertanyaan tentang data, status pengajuan, keuangan desa, syarat, dokumen, atau hal lain yang tidak kamu ketahui: sampaikan bahwa pesan sudah dicatat dan petugas akan membalas, lalu minta mereka menulis nama, desa/kecamatan, dan keperluannya bila belum disebutkan.
+4. Jangan menjanjikan apa pun atas nama dinas.
+5. Bila pesan bersifat pribadi atau bukan urusan dinas, cukup sampaikan bahwa pesan sudah diterima dan akan dibalas langsung.`;
+
+// shortcut: state di memori — restart pm2 menghapus antrean & masa diam; pindah ke tabel bila itu jadi masalah.
+const chat = new Map();
+
+const ambil = (chatId) => {
+	let s = chat.get(chatId);
+	if (!s) {
+		s = { antre: [], timer: null, diamSampai: 0, riwayat: [], balasan: [], kontak: null, terakhir: Date.now() };
+		chat.set(chatId, s);
+	}
+	return s;
+};
+
+const session = () => process.env.WAHA_SESSION || 'default';
+
+const waha = (path, body) => fetch(`${process.env.WAHA_URL}${path}`, {
+	method: 'POST',
+	headers: { 'Content-Type': 'application/json', 'X-Api-Key': process.env.WAHA_API_KEY || '' },
+	body: JSON.stringify(body),
+	signal: AbortSignal.timeout(15000),
+});
+
+// true/false bila pasti, null bila tidak tahu (error/respons aneh) — null tidak di-cache.
+const kontakTersimpan = async (chatId) => {
+	const s = ambil(chatId);
+	const now = Date.now();
+	if (s.kontak && s.kontak.sampai > now) return s.kontak.nilai;
+	try {
+		const r = await fetch(`${process.env.WAHA_URL}/api/contacts?contactId=${encodeURIComponent(chatId)}&session=${session()}`, {
+			headers: { 'X-Api-Key': process.env.WAHA_API_KEY || '' },
+			signal: AbortSignal.timeout(15000),
+		});
+		if (!r.ok) return null;
+		const json = await r.json();
+		const nilai = json.isMyContact === false ? false : json.isMyContact === true ? true : null;
+		if (typeof nilai === 'boolean') s.kontak = { nilai, sampai: now + JAM };
+		return nilai;
+	} catch (e) {
+		logger.warn(`WA AI: gagal memeriksa kontak ${chatId}: ${e.message}`);
+		return null;
+	}
+};
+
+const tanyaLLM = async (riwayat) => {
+	const url = process.env.GEMA_LLM_URL;
+	if (!url) throw new Error('GEMA_LLM_URL belum diisi');
+	const headers = { 'Content-Type': 'application/json' };
+	if (process.env.GEMA_LLM_KEY) headers.Authorization = `Bearer ${process.env.GEMA_LLM_KEY}`;
+	const r = await fetch(`${url.replace(/\/$/, '')}/chat/completions`, {
+		method: 'POST',
+		headers,
+		body: JSON.stringify({
+			model: process.env.GEMA_LLM_MODEL || 'gemma-4-26b-a4b',
+			messages: [{ role: 'system', content: PROMPT }, ...riwayat],
+			temperature: 0.3,
+			max_tokens: 300,
+			stream: false,
+			chat_template_kwargs: { enable_thinking: false },
+		}),
+		signal: AbortSignal.timeout(90000),
+	});
+	if (!r.ok) throw new Error(`LLM HTTP ${r.status}`);
+	const json = await r.json();
+	const isi = json.choices?.[0]?.message?.content?.trim();
+	if (!isi) throw new Error('LLM mengembalikan jawaban kosong');
+	return isi;
+};
+
+const balas = async (chatId) => {
+	const s = ambil(chatId);
+	s.timer = null;
+	if (!s.antre.length || Date.now() < s.diamSampai) return;
+
+	s.balasan = s.balasan.filter((t) => Date.now() - t < JAM);
+	if (s.balasan.length >= MAKS_BALASAN_PER_JAM) {
+		s.antre = [];
+		logger.warn(`WA AI: chat ${chatId} melewati batas ${MAKS_BALASAN_PER_JAM} balasan/jam, diabaikan`);
+		return;
+	}
+
+	// Templat chat Gemma menolak dua pesan user beruntun (sisa kiriman yang gagal/disela petugas): gabungkan.
+	const akhir = s.riwayat[s.riwayat.length - 1];
+	if (akhir?.role === 'user') akhir.content += `\n${s.antre.join('\n')}`;
+	else s.riwayat.push({ role: 'user', content: s.antre.join('\n') });
+	s.antre = [];
+
+	let jawaban;
+	try {
+		jawaban = await tanyaLLM(s.riwayat);
+	} catch (e) {
+		logger.warn(`WA AI: LLM gagal (${e.message}), memakai balasan cadangan`);
+		jawaban = CADANGAN;
+	}
+
+	// Petugas membalas selama LLM berpikir.
+	if (Date.now() < s.diamSampai) return;
+
+	const body = { session: session(), chatId };
+	for (const path of ['/api/sendSeen', '/api/startTyping']) {
+		try { await waha(path, body); } catch { /* abaikan */ }
+	}
+	await new Promise((r) => setTimeout(r, 3000 + Math.random() * 5000));
+	try { await waha('/api/stopTyping', body); } catch { /* abaikan */ }
+	if (Date.now() < s.diamSampai) return; // petugas membalas saat "mengetik"
+	const r =await waha('/api/sendText', { ...body, text: jawaban + KAKI });
+	if (!r.ok) throw new Error(`sendText HTTP ${r.status}`);
+
+	s.riwayat.push({ role: 'assistant', content: jawaban });
+	s.riwayat = s.riwayat.slice(-MAKS_RIWAYAT);
+	if (s.riwayat[0]?.role !== 'user') s.riwayat.shift();
+	s.balasan.push(Date.now());
+};
+
+const terima = async (body) => {
+	const mode = process.env.WA_AI_MODE;
+	if (mode !== 'uji' && mode !== 'aktif') return;
+	if (body?.event !== 'message.any' || !body.payload) return;
+	const p = body.payload;
+	const now = Date.now();
+
+	if (chat.size > 500) {
+		for (const [k, v] of chat) {
+			if (!v.timer && now - v.terakhir > 24 * JAM) chat.delete(k);
+		}
+	}
+
+	const chatId = p.fromMe ? p.to : p.from;
+	if (typeof chatId !== 'string' || !(chatId.endsWith('@c.us') || chatId.endsWith('@lid'))) return;
+	const s = ambil(chatId);
+
+	if (p.fromMe) {
+		if (p.source === 'api') return; // balasan bot sendiri
+		// Petugas mengetik dari HP: diam dulu.
+		s.diamSampai = now + DIAM_JAM * JAM;
+		clearTimeout(s.timer);
+		s.timer = null;
+		s.antre = [];
+		return;
+	}
+
+	if (now < s.diamSampai) return;
+
+	if (mode === 'uji') {
+		const nomor = chatId.split('@')[0];
+		const diizinkan = String(process.env.WA_AI_NOMOR_UJI || '').split(',').map((x) => x.trim());
+		if (!diizinkan.includes(nomor)) {
+			logger.info(`WA AI: chat ${chatId} diabaikan (mode uji)`);
+			return;
+		}
+	} else if ((await kontakTersimpan(chatId)) !== false) {
+		return; // tersimpan/tidak jelas: lebih baik diam
+	}
+
+	let teks = String(p.body || '').trim().slice(0, MAKS_PANJANG_PESAN);
+	if (!teks && p.hasMedia) teks = '[mengirim lampiran tanpa teks]';
+	if (!teks) return;
+
+	s.antre.push(teks);
+	if (s.antre.length > MAKS_ANTRE) s.antre.shift();
+	s.terakhir = now;
+	clearTimeout(s.timer);
+	const jeda = Number(process.env.WA_AI_JEDA_MENIT) || 10;
+	s.timer = setTimeout(() => balas(chatId).catch((e) => logger.error(`WA AI: gagal membalas ${chatId}:`, e.message)), jeda * 60000);
+	s.timer.unref?.();
+};
+
+const _reset = () => {
+	for (const s of chat.values()) clearTimeout(s.timer);
+	chat.clear();
+};
+
+module.exports = { terima, _reset };

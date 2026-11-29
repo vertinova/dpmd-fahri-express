@@ -476,6 +476,7 @@ app.use('/api/kecamatan-admin', require('./routes/kecamatanAdmin.routes')); // A
 app.use('/api/superadmin/backup', require('./routes/backup.routes')); // Unduh cadangan database & berkas
 app.use('/api/superadmin/server', require('./routes/serverManagement.routes')); // Manajemen Server (pemantauan, storage, keamanan)
 app.use('/api/soc/ingest', require('./routes/socIngest.routes')); // Ingest Wazuh untuk SOC (token x-soc-token, tanpa JWT)
+app.use('/api/wa-ai', require('./routes/waAi.routes')); // Balasan AI WhatsApp lewat WAHA (token x-wa-token, tanpa JWT)
 app.use('/api/roles', require('./routes/role.routes')); // Role management routes
 app.use('/api/pegawai', pegawaiRoutes); // Pegawai routes
 app.use('/api/absensi', require('./routes/absensi.routes')('pegawai')); // Absensi pegawai routes
