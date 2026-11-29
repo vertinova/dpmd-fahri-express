@@ -76,6 +76,8 @@ const bawaan = () => ({
 	jam_nonaktif: null,
 	// Ringkasan harian 19.00 WIB ke chat nomor sendiri.
 	ringkasan_harian: true,
+	// Akun admin desa/kecamatan yang bertanya data dengan pola jelas: dijawab mesin seketika, tanpa jeda & LLM.
+	jalur_cepat: true,
 	persona: PERSONA_BAWAAN,
 	balasan_cadangan: 'Terima kasih, pesannya sudah saya terima. Nanti saya balas ya.',
 });
@@ -159,6 +161,10 @@ const validasi = (input = {}) => {
 		ringkasan_harian: input.ringkasan_harian === undefined ? true : (() => {
 			if (typeof input.ringkasan_harian !== 'boolean') throw galat('ringkasan_harian harus true atau false');
 			return input.ringkasan_harian;
+		})(),
+		jalur_cepat: input.jalur_cepat === undefined ? true : (() => {
+			if (typeof input.jalur_cepat !== 'boolean') throw galat('jalur_cepat harus true atau false');
+			return input.jalur_cepat;
 		})(),
 		persona,
 		balasan_cadangan: cadangan,

@@ -660,6 +660,8 @@ jest.mock('../waAiAkun.service', () => ({
 	pushPengelola: jest.fn(async () => {}),
 	wilayahAkun: jest.fn(async () => null),
 	tanyaWilayah: jest.fn(async () => 'Desa Pakansari: 2 usulan bankeu, 1 diverifikasi.'),
+	siapCepat: jest.fn(async () => null),
+	jawabCepat: jest.fn(async () => null),
 }));
 const akunWa = require('../waAiAkun.service');
 
@@ -862,4 +864,32 @@ test('ringkasan harian: sekali sehari setelah 19.00 WIB ke nomor sendiri, berisi
 	jest.setSystemTime(Date.parse('2026-12-01T19:01:00+07:00'));
 	await waAi.periksaRingkasan();
 	expect(kirim()).toHaveLength(1);
+});
+
+test('jalur cepat: akun desa bertanya data → dijawab mesin dalam hitungan detik, tanpa LLM', async () => {
+	mockCfg.jalur_cepat = true;
+	akunWa.siapCepat.mockResolvedValueOnce({ peran: 'desa' });
+	akunWa.jawabCepat.mockResolvedValueOnce('Ada 2 usulan Bantuan Keuangan di Desa Pakansari.');
+	await waAi.terima(masuk('628777@c.us', 'status bankeu desa kami?'));
+	await jest.advanceTimersByTimeAsync(15000);
+	expect(kirim()).toHaveLength(1);
+	expect(JSON.parse(kirim()[0][1].body).text).toContain('Ada 2 usulan');
+	expect(panggilLLM()).toHaveLength(0);
+	expect((await waAi.jejakTerbaru())[0].alasan).toBe('jalur cepat: data aplikasi tanpa LLM');
+});
+
+test('jalur cepat: mesin ragu → tetap lewat jeda & LLM; sakelar mati → tidak dicek', async () => {
+	mockCfg.jalur_cepat = true;
+	akunWa.siapCepat.mockResolvedValueOnce(null);
+	await waAi.terima(masuk('628777@c.us', 'pak mau tanya'));
+	await jest.advanceTimersByTimeAsync(15000);
+	expect(kirim()).toHaveLength(0);
+	await maju(11);
+	expect(kirim()).toHaveLength(1);
+	expect(panggilLLM()).toHaveLength(1);
+
+	akunWa.siapCepat.mockClear();
+	mockCfg.jalur_cepat = false;
+	await waAi.terima(masuk('628778@c.us', 'status bankeu?'));
+	expect(akunWa.siapCepat).not.toHaveBeenCalled();
 });

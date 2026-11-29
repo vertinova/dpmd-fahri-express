@@ -568,7 +568,12 @@ const kirimBalasan = async (chatId, s) => {
 		const pesan = dariWaha ? keLLM(dariWaha, antre) : s.riwayat;
 		ket = dariWaha ? `konteks: ${pesan.length} giliran dari riwayat WAHA` : 'riwayat WAHA tidak tersedia, konteks cadangan';
 
-		try {
+		if (cfg.jalur_cepat) {
+			jawaban = await akunWa.jawabCepat(s.nomor, antre)
+				.catch((e) => logger.warn(`WA AI: jalur cepat gagal, lanjut ke LLM: ${e.message}`)) || null;
+			if (jawaban) ket = 'jalur cepat: data aplikasi tanpa LLM';
+		}
+		if (!jawaban) try {
 			jawaban = await tanyaLLM(pesan, cfg.persona, kontak, await susunAlat(chatId, s, kontak));
 		} catch (e) {
 			if (!cfg.balasan_cadangan && !alih) {
@@ -759,7 +764,10 @@ const terima = async (body) => {
 	catat('masuk', chatId, { nama: info?.nama, teks });
 	// Percakapan yang sudah dijawab AI (30 menit terakhir) tidak perlu menunggu pemilik lagi.
 	const lanjut = s.balasan.some((x) => now - x < 30 * MENIT);
-	await jadwalkan(chatId, s, lanjut ? cfg.jeda_lanjut_menit : cfg.jeda_menit);
+	// Jalur cepat: akun desa/kecamatan menanyakan data dengan pola jelas → tanpa jeda (pengaman lain tetap berlaku).
+	const cepat = cfg.jalur_cepat && t.aksi !== 'alihkan'
+		&& await akunWa.siapCepat(nomor, s.antre.join('\n')).catch((e) => logger.warn(`WA AI: cek jalur cepat gagal: ${e.message}`));
+	await jadwalkan(chatId, s, cepat ? 0 : lanjut ? cfg.jeda_lanjut_menit : cfg.jeda_menit);
 };
 
 // --- Untuk halaman pengelola ---

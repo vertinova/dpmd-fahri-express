@@ -278,3 +278,26 @@ test('tanyaWilayah kecamatan: desa di luar kecamatan ditolak; desa kembar disele
 	expect(a.desaKembar).toBeNull();
 	expect(a.kecamatan.nama).toBe('Cibinong');
 });
+
+test('jalur cepat: hanya pertanyaan data yang jelas', () => {
+	for (const t of ['status bankeu desa kami?', 'Assalamualaikum pak, posisi bankeu sampai mana', 'LPJ kami sudah diverifikasi belum', 'berapa jumlah posyandu', 'mohon info penyaluran dana desa'])
+		expect([t, akun.cocokCepat(t)]).toEqual([t, true]);
+	for (const t of ['laporan bankeu sudah kami kirim', 'lupa password akun bankeu?', 'kenapa gak bisa upload LPJ?', 'gimana caranya upload proposal?', 'x'.repeat(201), ''])
+		expect([t, akun.cocokCepat(t)]).toEqual([t, false]);
+});
+
+test('teksChat: kolom wilayah sendiri disembunyikan, rincian & sisa baris ditulis', () => {
+	const h = {
+		kalimat: 'Ada 3 usulan Bantuan Keuangan di Desa Pakansari tahun anggaran 2027.',
+		kolom: [{ kunci: 'judul' }, { kunci: 'desa' }, { kunci: 'kecamatan' }, { kunci: 'anggaran' }, { kunci: 'status' }],
+		baris: [{ judul: 'Jalan desa', desa: 'Pakansari', kecamatan: 'Cibinong', anggaran: 'Rp 100', status: 'Di kecamatan, sedang diperiksa' }],
+		total: 3,
+		rincian: [{ label: 'Di kecamatan', nilai: '1 usulan' }],
+	};
+	const t = akun.teksChat(h, { desa: { nama: 'Pakansari' } });
+	expect(t).toContain('• Jalan desa — Rp 100 — Di kecamatan, sedang diperiksa');
+	expect(t).not.toContain('Cibinong');
+	expect(t).toContain('• Di kecamatan: 1 usulan');
+	expect(t).toContain('…dan 2 lainnya');
+	expect(t).toMatch(/dijawab otomatis/);
+});

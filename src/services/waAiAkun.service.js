@@ -88,13 +88,14 @@ const wilayahAkun = async (akun) => {
 	return kecamatan ? { peran, desa: null, kecamatan } : null;
 };
 
-const tanyaWilayah = async (pertanyaan, w) => {
+// { pesan } = penolakan siap kirim; { hasil } = jawaban mesin untuk wilayah akun.
+const hasilWilayah = async (pertanyaan, w) => {
 	const mesin = require('./gemaMesin.service');
 	const a = await mesin.analisis(String(pertanyaan).slice(0, 500));
-	if (a.topik === 'akun-pegawai') return 'Data akun tidak tersedia lewat chat ini.';
+	if (a.topik === 'akun-pegawai') return { pesan: 'Data akun tidak tersedia lewat chat ini.' };
 
 	const sama = (x, y) => String(x) === String(y);
-	const lain = (nama) => `Akun ini hanya bisa melihat data ${nama}; data wilayah lain yang ditanyakan tidak bisa diberikan lewat chat ini.`;
+	const lain = (nama) => ({ pesan: `Akun ini hanya bisa melihat data ${nama}; data wilayah lain yang ditanyakan tidak bisa diberikan lewat chat ini.` });
 
 	if (w.peran === 'desa') {
 		// Menyebut desa/kecamatan lain: jujur menolak, bukan diam-diam menjawab dengan data desanya sendiri.
@@ -115,9 +116,57 @@ const tanyaWilayah = async (pertanyaan, w) => {
 		a.kecamatan = w.kecamatan;
 	}
 
-	const h = await mesin.cariJawaban(a, null);
+	return { hasil: await mesin.cariJawaban(a, null) };
+};
+
+const tanyaWilayah = async (pertanyaan, w) => {
+	const { pesan, hasil: h } = await hasilWilayah(pertanyaan, w);
+	if (pesan) return pesan;
 	if (h.maksud === 'pencarian-menyeluruh') return 'Belum ada data yang cocok untuk pertanyaan itu. Sampaikan akan dicek dan dibalas langsung.';
 	return ringkasHasil(h);
+};
+
+// --- Jalur cepat: pertanyaan data akun desa/kecamatan dijawab mesin tanpa LLM (detik, bukan menit) ---
+
+const TOPIK_CEPAT = new Set(['bankeu', 'lpj', 'keuangan', 'aparatur', 'bumdes', 'produk-hukum', 'kelembagaan']);
+// Penanda pertanyaan data. "sudah" saja tidak cukup: "laporan sudah kami kirim" itu kabar, bukan pertanyaan.
+const TANYA = /\?|\b(status|berapa|posisi|sampai mana|cek|info|daftar|siapa|apakah|gimana|bagaimana|kapan|data)\b|\b(sudah|udah|sdh)\b.*\b(belum|blm)\b/i;
+// Butuh orang atau penjelasan, bukan data: tetap lewat LLM.
+const BUTUH_ORANG = /\b(reset|sandi|password|akun|login|error|eror|gagal|tidak bisa|gak bisa|ga bisa|nggak bisa|gabisa|cara|caranya|komplain|keluhan)\b/i;
+const MAKSUD_RAGU = new Set(['pencarian-menyeluruh', 'desa-kembar', 'kelembagaan-pilih', 'belum-bisa']);
+
+const cocokCepat = (teks) => {
+	const t = String(teks || '').trim();
+	return t.length > 0 && t.length <= 200 && t.split('\n').length <= 3 && TANYA.test(t) && !BUTUH_ORANG.test(t);
+};
+
+// Wilayah akun bila pesan layak jalur cepat; null = lewat LLM seperti biasa. Murah: belum menjalankan kueri data.
+const siapCepat = async (nomor, teks) => {
+	if (!nomor || !cocokCepat(teks)) return null;
+	const { analisis } = require('./gemaMesin.service');
+	if (!TOPIK_CEPAT.has((await analisis(String(teks).slice(0, 500))).topik)) return null;
+	const akun = await akunDpmd(nomor);
+	return akun && !pelakuGema(akun) ? wilayahAkun(akun) : null;
+};
+
+// Hasil mesin → teks chat WhatsApp (kolom desa/kecamatan milik akun sendiri tidak diulang).
+const teksChat = (h, w) => {
+	const sembunyi = new Set(w.desa ? ['desa', 'kecamatan'] : ['kecamatan']);
+	const kolom = (h.kolom || []).filter((k) => !sembunyi.has(k.kunci));
+	const baris = (h.baris || []).slice(0, 8)
+		.map((b) => `• ${kolom.map((k) => b[k.kunci]).filter((v) => v != null && v !== '' && v !== '—').join(' — ')}`);
+	const rincian = (h.rincian || []).slice(0, 10).map((r) => `• ${r.label}: ${r.nilai}`);
+	const sisa = h.total > baris.length && baris.length ? `…dan ${h.total - baris.length} lainnya, lengkapnya di aplikasi DPMD.` : '';
+	return [h.kalimat, rincian.join('\n'), baris.join('\n'), sisa, '_(dijawab otomatis dari data aplikasi DPMD)_']
+		.filter(Boolean).join('\n\n').slice(0, 3500);
+};
+
+const jawabCepat = async (nomor, teks) => {
+	const w = await siapCepat(nomor, teks);
+	if (!w) return null;
+	const { pesan, hasil } = await hasilWilayah(teks, w);
+	if (pesan) return pesan;
+	return hasil && !MAKSUD_RAGU.has(hasil.maksud) ? teksChat(hasil, w) : null;
 };
 
 // --- FORBASI (endpoint integrasi di backend FORBASI CT 111) ---
@@ -385,6 +434,6 @@ const tolak = async (id, pengelola, wa) => {
 };
 
 module.exports = {
-	akunDpmd, pelakuGema, tanyaDpmd, wilayahAkun, tanyaWilayah, forbasiSiap, tanyaForbasi, kontakAdminDesa,
+	akunDpmd, pelakuGema, tanyaDpmd, wilayahAkun, tanyaWilayah, cocokCepat, siapCepat, teksChat, jawabCepat, forbasiSiap, tanyaForbasi, kontakAdminDesa,
 	catatPermintaan, daftarPermintaan, jumlahMenunggu, kandidat, setujui, tolak, pushPengelola,
 };
