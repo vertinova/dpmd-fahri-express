@@ -62,7 +62,7 @@ test('catatPermintaan: hanya mencatat, tidak mengubah sandi; push ke pengelola s
 
 test('catatPermintaan: sistem/akun kurang, batas harian, FORBASI belum diatur', async () => {
 	expect(await akun.catatPermintaan({ sistem: 'x', kata: 'budi', nomor: '1' })).toMatch(/dpmd atau forbasi/);
-	expect(await akun.catatPermintaan({ sistem: 'dpmd', kata: ' ', nomor: '1' })).toMatch(/belum jelas/);
+	expect(await akun.catatPermintaan({ sistem: 'forbasi', kata: ' ', nomor: '1' })).toMatch(/belum jelas/);
 	expect(await akun.catatPermintaan({ sistem: 'forbasi', kata: 'budi', nomor: '1' })).toMatch(/belum bisa/);
 	kueri.mockResolvedValueOnce([{ n: 3 }]);
 	expect(await akun.catatPermintaan({ sistem: 'dpmd', kata: 'budi', nomor: '1' })).toMatch(/sudah banyak/);
@@ -145,6 +145,17 @@ test('reset sandi perangkat desa: TIDAK dicatat, diarahkan ke nama & WhatsApp ad
 	expect(t).toContain('Admin Cibinong (WhatsApp +6281234567890)');
 	expect(t).toContain('Desa Cibinong, Kecamatan Cibinong');
 	expect(kueri.mock.calls.some(([sql]) => sql.startsWith('INSERT'))).toBe(false);
+});
+
+test('reset sandi DPMD tanpa nama akun tetap dicatat; kandidat dicari juga dari nomor', async () => {
+	expect(await akun.catatPermintaan({ sistem: 'dpmd', kata: '', nomor: '628111', jid: 'j' })).toMatch(/#7 tercatat/);
+	const ins = kueri.mock.calls.find(([sql]) => sql.startsWith('INSERT'));
+	expect(ins[1][1]).toBe('(tidak disebut)');
+	kueri.mockImplementation(async (sql) => (sql.includes('FROM wa_ai_permintaan') ? [{ ...PERMINTAAN, kata: '(tidak disebut)' }] : [{ id: 5, name: 'Budi', email: 'b@x', role: 'desa', cocok: true }]));
+	const k = await akun.kandidat(1);
+	expect(k).toEqual([expect.objectContaining({ id: '5', cocok_nomor: true })]);
+	const sqlKandidat = kueri.mock.calls.find(([sql]) => sql.includes('ILIKE'));
+	expect(sqlKandidat[0]).toMatch(/email ILIKE \? OR .* = \?\)/);
 });
 
 test('reset sandi admin desa sendiri (role desa) tetap dicatat untuk pengelola', async () => {

@@ -419,9 +419,11 @@ const desaPengelola = async (kata, nomor) => {
 };
 
 // Dipanggil alat model. Mengembalikan teks untuk model; tidak pernah mengubah sandi.
+const TANPA_AKUN = '(tidak disebut)';
 const catatPermintaan = async ({ sistem, kata, nomor, jid, namaWa }) => {
 	if (!['dpmd', 'forbasi'].includes(sistem)) return 'Sistem harus dpmd atau forbasi; tanyakan dulu ke pengirim.';
-	const k = String(kata || '').trim().slice(0, 100);
+	// DPMD boleh tanpa nama akun: satu orang bisa punya beberapa akun, pengelola mengecek di Manajemen Akun.
+	const k = String(kata || '').trim().slice(0, 100) || (sistem === 'dpmd' ? TANPA_AKUN : '');
 	if (k.length < 2) return 'Nama akun/email/username belum jelas; tanyakan dulu ke pengirim.';
 	if (sistem === 'forbasi' && !forbasiSiap()) return 'Reset sandi FORBASI belum bisa lewat chat ini; minta pengirim memakai helpdesk FORBASI.';
 	const [{ n }] = await kueri(
@@ -477,9 +479,9 @@ const kandidat = async (id) => {
 	const pola = `%${p.kata.replace(/[\\%_]/g, '\\$&')}%`;
 	const baris = await kueri(
 		`SELECT id, name, email, role, (${NOMOR_SQL} = ?) AS cocok FROM users
-		  WHERE is_active = TRUE AND role <> 'superadmin' AND (name ILIKE ? OR email ILIKE ?)
+		  WHERE is_active = TRUE AND role <> 'superadmin' AND (name ILIKE ? OR email ILIKE ? OR ${NOMOR_SQL} = ?)
 		  ORDER BY (${NOMOR_SQL} = ?) DESC, id LIMIT 5`,
-		[p.nomor, pola, pola, p.nomor],
+		[p.nomor, pola, pola, p.nomor, p.nomor],
 	);
 	return baris.map((b) => ({ id: String(b.id), username: b.email, nama: b.name, peran: b.role, cocok_nomor: Boolean(Number(b.cocok)) }));
 };
