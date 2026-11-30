@@ -223,15 +223,29 @@ class ProdukHukumController {
         });
       }
 
+      // Tanpa desa_id baris tetap tersimpan tapi tidak muncul di daftar desa mana pun.
+      if (!user.desa_id) {
+        await fs.unlink(req.file.path).catch(() => {});
+        return res.status(422).json({
+          success: false,
+          message: 'Akun ini tidak terhubung ke desa mana pun, produk hukum tidak dapat disimpan'
+        });
+      }
+
       // Convert jenis from "Peraturan Desa" format to "Peraturan_Desa" (Prisma enum format)
       const jenisEnum = jenis.replace(/\s+/g, '_');
       // Convert singkatan_jenis (e.g., "SK KADES" -> "SK_KADES")
       const singkatanJenisEnum = singkatan_jenis.replace(/\s+/g, '_');
 
       // Create produk hukum
+      const id = uuidv4();
+      const sekarang = new Date();
       const produkHukum = await prisma.produk_hukums.create({
         data: {
-          id: uuidv4(),
+          id,
+          uuid: id,
+          created_at: sekarang, // kolom tanpa DEFAULT di DB; tanpa ini NULL
+          updated_at: sekarang,
           desa_id: user.desa_id,
           judul,
           nomor,
@@ -248,7 +262,7 @@ class ProdukHukumController {
         }
       });
 
-      // Log activity
+      // Data sudah tersimpan: gagal mencatat log tidak boleh berujung 500 + PDF dihapus.
       await ActivityLogger.log({
         userId: user.id,
         userName: user.nama || user.email,
@@ -263,7 +277,7 @@ class ProdukHukumController {
         newValue: { judul, nomor, tahun, jenis, status_peraturan },
         ipAddress: ActivityLogger.getIpFromRequest(req),
         userAgent: ActivityLogger.getUserAgentFromRequest(req)
-      });
+      }).catch((e) => console.error('Gagal mencatat log produk hukum:', e));
 
       return res.status(201).json({
         success: true,
@@ -400,7 +414,8 @@ class ProdukHukumController {
         status_peraturan,
         sumber: sumber || null,
         subjek: subjek || null,
-        keterangan_status: keterangan_status || null
+        keterangan_status: keterangan_status || null,
+        updated_at: new Date()
       };
 
       // Handle file upload if new file provided
@@ -458,7 +473,7 @@ class ProdukHukumController {
         newValue: { judul, nomor, tahun, jenis, status_peraturan },
         ipAddress: ActivityLogger.getIpFromRequest(req),
         userAgent: ActivityLogger.getUserAgentFromRequest(req)
-      });
+      }).catch((e) => console.error('Gagal mencatat log produk hukum:', e));
 
       return res.json({
         success: true,
@@ -515,7 +530,7 @@ class ProdukHukumController {
       // Update status
       const updated = await prisma.produk_hukums.update({
         where: { id },
-        data: { status_peraturan }
+        data: { status_peraturan, updated_at: new Date() }
       });
 
       return res.json({
