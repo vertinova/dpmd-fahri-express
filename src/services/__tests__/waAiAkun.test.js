@@ -356,7 +356,7 @@ test('panduanAplikasi: FAQ helpdesk apa adanya + tautan; tidak cocok = larangan 
 	expect(await akun.panduanAplikasi('harga cabai hari ini', false)).toMatch(/Jangan mengarang langkah/);
 });
 
-jest.mock('../astadesaDb.service', () => ({ aktif: jest.fn(() => true), rekapWilayah: jest.fn() }));
+jest.mock('../astadesaDb.service', () => ({ aktif: jest.fn(() => true), rekapWilayah: jest.fn(), kuesionerBaru: jest.fn(), petugasDesa: jest.fn() }));
 
 describe('tanyaAsta (ASTA DESA)', () => {
 	const asta = require('../astadesaDb.service');
@@ -401,6 +401,50 @@ describe('tanyaAsta (ASTA DESA)', () => {
 		expect(await akun.tanyaAsta({ desa: 'Antah' }, {})).toMatch(/Belum ada data ASTA DESA untuk Desa Antah.*Jangan menebak/);
 		asta.aktif.mockReturnValueOnce(false);
 		expect(await akun.tanyaAsta({}, {})).toMatch(/belum tersambung/);
+	});
+});
+
+describe('cekAsta (pemeriksaan server & data ASTA DESA)', () => {
+	const asta = require('../astadesaDb.service');
+	const fetchAsli = global.fetch;
+	beforeEach(() => {
+		akun._resetAsta();
+		asta.rekapWilayah.mockReset();
+		asta.rekapWilayah.mockResolvedValue([
+			{ kecamatan: 'CIBINONG', desa: 'Ds. Sukamaju 1', keluarga: 120, jiwa: 400, pekan: 10, terakhir: '2026-11-28', status: {} },
+			{ kecamatan: 'Jonggol', desa: 'Sukamaju I', keluarga: 50, jiwa: 170, pekan: 5, terakhir: '2026-11-27', status: {} },
+		]);
+		asta.kuesionerBaru.mockReset().mockResolvedValue(1234);
+		asta.petugasDesa.mockReset();
+		global.fetch = jest.fn().mockResolvedValue({ ok: true, status: 200 });
+	});
+	afterAll(() => { global.fetch = fetchAsli; });
+
+	test('tanpa desa: status server + kuesioner baru; server mati dilaporkan', async () => {
+		const t = await akun.cekAsta({});
+		expect(t).toMatch(/Server ASTA DESA: normal, merespons dalam \d+ ms/);
+		expect(t).toContain('1.234 kuesioner baru tersimpan');
+		expect(asta.petugasDesa).not.toHaveBeenCalled();
+		global.fetch.mockRejectedValue(new Error('timeout'));
+		expect(await akun.cekAsta({})).toContain('tidak merespons');
+	});
+
+	test('desa + petugas cocok: angka per petugas dengan ejaan mentah rekap', async () => {
+		asta.petugasDesa.mockResolvedValue([{ nama: 'Budi Enum', total: 40, menunggu: 5, revisi: 3, terverifikasi: 32, tanpa_foto: 7, terakhir: '28/11 09.15', draf: 2, draf_terakhir: '28/11 08.00' }]);
+		const t = await akun.cekAsta({ desa: 'sukamaju 1', kecamatan: 'cibinong', petugas: ' Budi ' });
+		expect(asta.petugasDesa).toHaveBeenCalledWith('CIBINONG', 'Ds. Sukamaju 1', 'Budi');
+		expect(t).toContain('Budi Enum: 40 kuesioner');
+		expect(t).toContain('7 tanpa foto rumah');
+		expect(t).toContain('WIB');
+		expect(t).toContain('Cara membaca:');
+	});
+
+	test('petugas tak cocok dan desa kembar', async () => {
+		asta.petugasDesa.mockResolvedValue([]);
+		expect(await akun.cekAsta({ desa: 'Sukamaju 1', kecamatan: 'Cibinong', petugas: 'Zzz' })).toContain('Tidak ada petugas bernama');
+		asta.petugasDesa.mockClear();
+		expect(await akun.cekAsta({ desa: 'Sukamaju I' })).toMatch(/Ada beberapa Desa/);
+		expect(asta.petugasDesa).not.toHaveBeenCalled();
 	});
 });
 

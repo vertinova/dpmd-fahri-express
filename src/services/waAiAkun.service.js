@@ -352,6 +352,53 @@ const tanyaAsta = async ({ kecamatan, desa } = {}, cakupan = {}) => {
 		...kecUrut.map(([k, t]) => barisAsta(namaWil(k), t, false))].join('\n'));
 };
 
+const PETUNJUK_CEK_ASTA = 'Cara membaca: "tanpa foto rumah" = kuesioner tersimpan tanpa foto (foto gagal terunggah karena sinyal, atau dikirim dari draf HP tanpa foto); foto yang sudah masuk tidak terhapus dari server. Perbaikan: buka kuesioner itu (biasanya berstatus Perlu Revisi), tekan Ubah, unggah ulang foto rumah, simpan. Draf tertahan = belum dikirim sebagai kuesioner; buka menu Draf Sensus lalu lengkapi dan kirim. Bila server normal tetapi aplikasi loading terus: masalahnya di HP/jaringan (cek sinyal, tutup lalu buka aplikasi, pastikan versi terbaru); jangan hapus data aplikasi selama masih ada draf belum terunggah. Jangan menyebut nama KK.';
+
+/** Periksa langsung server ASTA DESA dan, bila desa disebut, angka kuesioner per petugas (tanpa nama KK). */
+const cekAsta = async ({ desa, kecamatan, petugas } = {}) => {
+	if (!astaSiap()) return 'Data ASTA DESA belum tersambung. Katakan nanti dicek dan dibalas langsung.';
+	const db = require('./astadesaDb.service');
+	const baris = [];
+	const asal = new URL(process.env.ASTADESA_BASE_URL || 'https://astadesa.rmlabs.id/api/v1').origin;
+	const mulai = Date.now();
+	try {
+		const r = await fetch(`${asal}/up`, { signal: AbortSignal.timeout(10000) });
+		baris.push(r.ok ? `Server ASTA DESA: normal, merespons dalam ${Date.now() - mulai} ms.` : `Server ASTA DESA: membalas HTTP ${r.status} (sedang bermasalah).`);
+	} catch {
+		baris.push('Server ASTA DESA: tidak merespons dalam 10 detik (sedang bermasalah).');
+	}
+	try {
+		baris.push(`${nfAsta.format(await db.kuesionerBaru(15))} kuesioner baru tersimpan se-kabupaten dalam 15 menit terakhir.`);
+	} catch { /* baris ini opsional */ }
+
+	if (desa) {
+		const { baris: rekap } = await ambilRekapAsta();
+		let pilih = rekap.filter((r) => normWil(r.desa) === normWil(desa));
+		if (kecamatan) pilih = pilih.filter((r) => normWil(r.kecamatan) === normWil(kecamatan));
+		if (!pilih.length) {
+			baris.push(`Desa ${desa} tidak ditemukan di ASTA DESA; tanyakan ejaan desa dan kecamatannya.`);
+		} else if (!kecamatan && new Set(pilih.map((r) => normWil(r.kecamatan))).size > 1) {
+			baris.push(`Ada beberapa Desa ${desa}: ${pilih.map((r) => `Kecamatan ${namaWil(r.kecamatan)}`).join(', ')}. Tanyakan kecamatannya.`);
+		} else {
+			const r = pilih[0];
+			const nama = petugas?.trim() || '';
+			const hasil = await db.petugasDesa(r.kecamatan, r.desa, nama);
+			const n = (x) => nfAsta.format(x);
+			const status = (p) => `menunggu verifikasi ${n(p.menunggu)}, perlu revisi ${n(p.revisi)}, terverifikasi ${n(p.terverifikasi)}`;
+			if (nama && !hasil.length) {
+				baris.push(`Tidak ada petugas bernama "${petugas}" yang menginput kuesioner di Desa ${namaWil(r.desa)}. Minta ejaan nama sesuai akun ASTA DESA-nya.`);
+			} else if (nama) {
+				for (const p of hasil) baris.push(`${p.nama}: ${n(p.total)} kuesioner (${status(p)}); ${n(p.tanpa_foto)} tanpa foto rumah; draf tertahan di server ${n(p.draf)}${p.draf_terakhir ? ` (terakhir ${p.draf_terakhir} WIB)` : ''}; terakhir menyimpan ${p.terakhir} WIB.`);
+			} else {
+				const p = hasil[0];
+				baris.push(`Desa ${namaWil(r.desa)}, Kecamatan ${namaWil(r.kecamatan)}: ${n(p.total)} kuesioner (${status(p)}); ${n(p.tanpa_foto)} tanpa foto rumah; terakhir disimpan ${p.terakhir} WIB. Untuk rincian per petugas, tanyakan nama petugas/enumeratornya.`);
+			}
+		}
+	}
+	baris.push(PETUNJUK_CEK_ASTA);
+	return potong(baris.join('\n'));
+};
+
 const _resetAsta = () => { rekapAsta = null; menghitungAsta = null; };
 
 // --- FORBASI (endpoint integrasi di backend FORBASI CT 111) ---
@@ -638,6 +685,6 @@ const tolak = async (id, pengelola, wa) => {
 };
 
 module.exports = {
-	akunDpmd, pelakuGema, tanyaDpmd, wilayahAkun, tanyaWilayah, cocokCepat, siapCepat, teksChat, jawabCepat, panduanAplikasi, uraiAlur, _aturAlur, PANDUAN_KOSONG, catatTakTerjawab, daftarTakTerjawab, selesaiTakTerjawab, astaSiap, tanyaAsta, normWil, _resetAsta, forbasiSiap, tanyaForbasi, kontakAdminDesa,
+	akunDpmd, pelakuGema, tanyaDpmd, wilayahAkun, tanyaWilayah, cocokCepat, siapCepat, teksChat, jawabCepat, panduanAplikasi, uraiAlur, _aturAlur, PANDUAN_KOSONG, catatTakTerjawab, daftarTakTerjawab, selesaiTakTerjawab, astaSiap, tanyaAsta, cekAsta, normWil, _resetAsta, forbasiSiap, tanyaForbasi, kontakAdminDesa,
 	catatPermintaan, daftarPermintaan, jumlahMenunggu, kandidat, setujui, tolak, pushPengelola, PROGRAM_DPMD,
 };

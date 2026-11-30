@@ -512,6 +512,11 @@ const susunAlat = async (chatId, s, kontak, pesan = []) => {
 	const cakupanAsta = pelaku ? {}
 		: wilayah?.desa ? { kecamatan: wilayah.kecamatan?.nama, desa: wilayah.desa.nama }
 			: wilayah ? { kecamatan: wilayah.kecamatan.nama } : null;
+	if (akunWa.astaSiap()) {
+		tambah('cek_asta_desa', 'Periksa langsung server dan data ASTA DESA (ASTA GEODESA) untuk keluhan teknis: aplikasi lambat/loading terus/tidak bisa dibuka/server down, foto hilang atau tidak masuk, kuesioner tidak terkirim, draf tertahan. Tanpa desa: status server saja. Dengan desa (dan nama petugas/enumerator bila disebut): angka kuesioner per petugas (status, tanpa foto rumah, draf, simpan terakhir). Hanya angka, tanpa data pribadi.',
+			{ desa: { type: 'string', description: 'Nama desa' }, kecamatan: { type: 'string', description: 'Nama kecamatan bila disebut' }, petugas: { type: 'string', description: 'Nama petugas/enumerator bila disebut' } }, [],
+			(args) => akunWa.cekAsta(args));
+	}
 	if (cakupanAsta && akunWa.astaSiap()) {
 		tambah('data_asta_desa', `Angka pendataan ASTA DESA (Sensus Desa Presisi): jumlah keluarga & jiwa terdata, pendataan 7 hari terakhir, status data; per desa, per kecamatan, atau se-kabupaten.${cakupanAsta.kecamatan ? ` Akun ini hanya boleh ${cakupanAsta.desa ? `Desa ${cakupanAsta.desa}` : `Kecamatan ${cakupanAsta.kecamatan}`}.` : ''} Hanya angka agregat, tanpa data pribadi.`,
 			{ kecamatan: { type: 'string', description: 'Nama kecamatan bila disebut' }, desa: { type: 'string', description: 'Nama desa bila disebut' } }, [],
@@ -525,7 +530,7 @@ const susunAlat = async (chatId, s, kontak, pesan = []) => {
 	catatan.push('Lupa sandi atau masalah akun (tidak bisa masuk, akun terkunci, belum punya akun): bila pengirim belum menyebut sendiri aplikasinya, SELALU tanyakan dulu "akunnya di aplikasi apa?" tanpa menyebutkan pilihan nama aplikasi — jangan menebak dari obrolan lain, siapa pengirimnya, atau hasil alat. DPMD: setiap program punya akun sendiri, jadi tanyakan dulu akun itu untuk program/menu apa (mis. Bantuan Keuangan, BUMDes, Kerja Sama Desa, Kelembagaan, Perangkat Desa/Profil/Produk Hukum, presensi perangkat desa, Admin Desa, kecamatan, atau dinas) dan nama desanya bila akun desa; username tidak perlu ditanyakan. Lalu panggil catat_permintaan_reset_sandi dengan program itu. FORBASI: tanyakan username/email bila belum disebut, lalu panggil catat_permintaan_reset_sandi. Sampaikan admin akan memeriksa dan sandi baru dikirim lewat chat ini. Jangan pernah menyebut, menebak, atau mengarang sandi.');
 	catatan.push('Akun operator desa per program dikelola Admin Desa desa itu (menu Manajemen Akun). Bila catat_permintaan_reset_sandi menjawab "TIDAK dicatat", sampaikan nama dan nomor WhatsApp Admin Desa di jawabannya apa adanya; bila desanya belum jelas, tanyakan lalu pakai kontak_admin_desa. Akun Admin Desa sendiri, presensi perangkat desa, kecamatan, dinas, dan pegawai DPMD dicatat untuk admin DPMD.');
 	const pic = await nomorPicAsta();
-	catatan.push(`ASTA DESA: pertanyaan teknis aplikasi (cara pakai, menu, galat, status data) jawab dengan panduan_aplikasi atau data_asta_desa. Pertanyaan di luar teknis aplikasi (regulasi, kebijakan, aturan pendataan, honor, jadwal, target dari pemerintah) yang tidak bisa kamu jawab dari alat: ${pic ? `arahkan ke PIC ASTA DESA di DPMD, Ayu, WhatsApp +${pic}` : 'katakan akan dicek, lalu panggil teruskan_ke_pemilik'}. Jangan mengarang aturan.`);
+	catatan.push(`ASTA DESA: keluhan teknis (loading terus, server down, foto hilang/tidak masuk, kuesioner atau draf tidak terkirim, galat): JANGAN bilang tidak punya akses ke server. Panggil cek_asta_desa (langsung untuk cek server; bila menyangkut foto/kuesioner tanyakan dulu desa dan nama petugas/enumeratornya bila belum disebut), lalu jelaskan hasilnya dan langkah perbaikannya; boleh lengkapi dengan panduan_aplikasi. teruskan_ke_pemilik hanya bila hasil pengecekan tidak menjelaskan masalahnya, dan tanyakan data yang kurang SEBELUM meneruskan, bukan sesudahnya. Pertanyaan teknis aplikasi (cara pakai, menu, galat, status data) jawab dengan panduan_aplikasi atau data_asta_desa. Pertanyaan di luar teknis aplikasi (regulasi, kebijakan, aturan pendataan, honor, jadwal, target dari pemerintah) yang tidak bisa kamu jawab dari alat: ${pic ? `arahkan ke PIC ASTA DESA di DPMD, Ayu, WhatsApp +${pic}` : 'katakan akan dicek, lalu panggil teruskan_ke_pemilik'}. Jangan mengarang aturan.`);
 	return { definisi, peta, catatan: catatan.join('\n') };
 };
 
@@ -972,7 +977,7 @@ const _resetPicAsta = () => { picAsta = null; };
 
 // Uji mutu memakai alat sungguhan sebagai pengirim tak dikenal: alat baca dijalankan, alat yang
 // mengubah sesuatu (catat reset sandi, teruskan, ingat) hanya dicatat sebagai "dipanggil".
-const ALAT_BACA = new Set(['panduan_aplikasi', 'kontak_admin_desa']);
+const ALAT_BACA = new Set(['panduan_aplikasi', 'kontak_admin_desa', 'cek_asta_desa']);
 
 const ujiJawaban = async (pesan, persona, { denganAlat = false } = {}) => {
 	const cfg = await ambilPengaturan();

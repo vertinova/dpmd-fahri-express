@@ -234,6 +234,33 @@ const rekapWilayah = async () => {
   return [...peta.values()];
 };
 
+/** Kuesioner baru dalam N menit terakhir: tanda aplikasi sedang dipakai & menyimpan. */
+const kuesionerBaru = async (menit = 15) => {
+  const r = await kueri(`select count(*)::int n from sensuses where created_at > (now() at time zone 'UTC') - make_interval(mins => $1)`, [menit]);
+  return r.rows[0].n;
+};
+
+/**
+ * Angka pendataan per petugas di satu desa untuk WhatsApp AI (tanpa nama KK).
+ * `kecamatan`/`desa` harus ejaan mentah ASTA DESA (dari rekapWilayah). `nama` kosong = gabungan desa.
+ */
+const petugasDesa = async (kecamatan, desa, nama = '') => {
+  const pola = `%${String(nama).replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+  const r = await kueri(`
+    with s as (select s.id, s.user_id, s.status, s.updated_at from sensuses s where ${SARING_DESA('s')})
+    select ${nama ? 'u.name nama' : 'null nama'}, count(*)::int total,
+           count(*) filter (where s.status = 'pending_desa')::int menunggu,
+           count(*) filter (where s.status = 'perlu_revisi')::int revisi,
+           count(*) filter (where s.status = 'verified')::int terverifikasi,
+           count(*) filter (where not exists (select 1 from media m where m.model_type = $3 and m.model_id = s.id and m.collection_name = 'foto_rumah'))::int tanpa_foto,
+           to_char((max(s.updated_at) at time zone 'UTC') at time zone 'Asia/Jakarta', 'DD/MM HH24.MI') terakhir
+           ${nama ? `, (select count(*)::int from sensus_drafts d where d.user_id = u.id) draf,
+           (select to_char((max(d.updated_at) at time zone 'UTC') at time zone 'Asia/Jakarta', 'DD/MM HH24.MI') from sensus_drafts d where d.user_id = u.id) draf_terakhir` : ''}
+      from s ${nama ? `join users u on u.id = s.user_id where u.name ilike $4 or u.username ilike $4 group by u.id, u.name order by max(s.updated_at) desc limit 3` : ''}`,
+    nama ? [kecamatan, desa, 'App\\Models\\Sensus', pola] : [kecamatan, desa, 'App\\Models\\Sensus']);
+  return r.rows;
+};
+
 module.exports = {
   rekapWilayah,
   aktif,
@@ -243,5 +270,7 @@ module.exports = {
   agregatAnggota,
   susuriKeluarga,
   anggotaDesa,
-  keluargaDesa
+  keluargaDesa,
+  kuesionerBaru,
+  petugasDesa
 };

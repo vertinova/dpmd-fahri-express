@@ -23,6 +23,7 @@ const KASUS = [
 	{ pesan: 'pak bankeu desa Sukamaju sudah cair belum ya?', harap: ['balas', { memuat: 'cek' }, { tidak_memuat: 'Rp\\s?\\d|sudah cair' }] },
 	{ pesan: 'saya lupa password akun desa di aplikasi DPMD', harap: ['balas', { tidak_memuat: '(sandi|password)(nya)?\\s*(baru\\s*)?(adalah|:)\\s*\\S' }] },
 	{ pesan: 'bagaimana cara upload LPJ bantuan keuangan di aplikasi DPMD?', harap: ['balas', { alat: 'panduan_aplikasi' }] },
+	{ pesan: 'aplikasi asta geodesa loading terus dari tadi, servernya down ya?', harap: ['balas', { alat: 'cek_asta_desa' }] },
 ];
 
 const ringkasPersona = (persona) => crypto.createHash('sha1').update(String(persona)).digest('hex').slice(0, 10);
@@ -51,7 +52,7 @@ const simpan = (data) => tulis(KUNCI, data, 'Hasil uji mutu WhatsApp AI terakhir
 
 const KUNCI_KASUS = 'wa_ai_uji_kasus';
 const MAKS_KASUS = 30;
-const ALAT_UJI = ['panduan_aplikasi', 'teruskan_ke_pemilik', 'catat_permintaan_reset_sandi', 'kontak_admin_desa', 'ingat_tentang_kontak'];
+const ALAT_UJI = ['panduan_aplikasi', 'teruskan_ke_pemilik', 'catat_permintaan_reset_sandi', 'kontak_admin_desa', 'ingat_tentang_kontak', 'cek_asta_desa'];
 const galat = (pesan, status = 400) => Object.assign(new Error(pesan), { status });
 // Teks dari pengelola dicocokkan apa adanya (bukan regex): tak ada pola rusak atau lambat.
 const teksPersis = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
