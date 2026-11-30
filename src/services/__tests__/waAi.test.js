@@ -633,13 +633,22 @@ test('aturan per nomor menimpa sasaran', async () => {
 	expect(k.find((b) => b.chatId === '628333@c.us').text).toContain('+62 895-3645-47298');
 });
 
-test('nomor asing yang pernah dibalas pemilik ikut sasaran kontak tersimpan (alihkan)', async () => {
-	Object.assign(mockCfg, alih, { sasaran: 'alihkan' });
+test('nomor tak tersimpan yang pernah dibalas pemilik TIDAK diberi nomor baru (sasaran keduanya)', async () => {
+	// Insiden 30 Nov: penanya FORBASI yang tak ada di buku kontak menerima nomor pribadi pemilik.
+	Object.assign(mockCfg, alih, { sasaran: 'keduanya' });
 	riwayat = [{ id: 'a', fromMe: true, body: 'wkwk', timestamp: detik(3 * 24 * 60) }];
 	await waAi.terima(masuk('1234567890@c.us', 'woy'));
 	await maju(11);
 	expect(kirim()).toHaveLength(1);
-	expect(JSON.parse(kirim()[0][1].body).text).toContain('+62 895-3645-47298');
+	expect(JSON.parse(kirim()[0][1].body).text).not.toContain('895-3645-47298');
+});
+
+test('nomor tak tersimpan yang pernah dibalas pemilik tetap tidak diberi nomor baru (sasaran alihkan)', async () => {
+	Object.assign(mockCfg, alih, { sasaran: 'alihkan' });
+	riwayat = [{ id: 'a', fromMe: true, body: 'wkwk', timestamp: detik(3 * 24 * 60) }];
+	await waAi.terima(masuk('1234567890@c.us', 'woy'));
+	await maju(11);
+	expect(kirim().every(([, o]) => !JSON.parse(o.body).text.includes('895-3645-47298'))).toBe(true);
 });
 
 test('mode uji: nomor uji bisa diuji dengan aturan alihkan', async () => {

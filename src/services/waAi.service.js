@@ -663,16 +663,14 @@ const kirimBalasan = async (chatId, s) => {
 	// Acuan: riwayat chat di WAHA. Menangkap balasan pemilik yang event webhook-nya
 	// terlewat atau datang dengan jid lain, dan memberi AI konteks percakapan yang utuh.
 	const dariWaha = await riwayatWaha(s);
-	let aksi = s.aksi;
+	const aksi = s.aksi;
 	if (dariWaha) {
 		if (pemilikBaru(s, dariWaha, cfg)) return diam(alasanPemilik(s));
-		// Pernah diajak bicara pemilik = bukan orang asing walau tak ada di buku kontak: perlakukan seperti kontak tersimpan.
+		// Pernah diajak bicara pemilik walau tak ada di buku kontak: AI ikut diam bila kontak tersimpan diam.
+		// Nomor baru (nomor pribadi) TIDAK ikut diberikan: hanya untuk kontak di buku kontak atau aturan per nomor.
 		// Kecuali pemilik sendiri menekan "Lanjutkan dengan AI" untuk chat ini.
-		if (aksi === 'ai' && cfg.mode === 'aktif' && s.nomor && !s.ambilAlih && pesanPemilik(s, dariWaha).length) {
-			const t = tindakan(cfg, s.nomor, true);
-			if (t.aksi === 'diam') return diam('pernah Anda balas');
-			aksi = t.aksi;
-		}
+		if (aksi === 'ai' && cfg.mode === 'aktif' && s.nomor && !s.ambilAlih && pesanPemilik(s, dariWaha).length
+			&& tindakan(cfg, s.nomor, true).aksi === 'diam') return diam('pernah Anda balas');
 	}
 
 	// Ambil & kosongkan antrean SEBELUM menunggu LLM: pesan yang masuk selama LLM berpikir masuk giliran berikutnya.
