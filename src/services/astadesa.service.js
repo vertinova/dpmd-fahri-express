@@ -47,22 +47,34 @@ const MAX_PER_PAGE = 200;
 // data. Memori tidak lagi menjadi alasan membatasi karena baris kini DIRINGKAS
 // atau langsung DIAGREGASI saat disusuri (lihat `profil` di ambilSemua).
 const MAX_ROWS_DEFAULT = Number(process.env.ASTADESA_MAX_ROWS || 600000);
-// Berapa halaman diminta bersamaan saat menyusuri. 413 halaman keluarga dan
-// ±1.650 halaman anggota tidak mungkin disusuri berurutan (±1 detik/halaman);
-// enam sekaligus memangkasnya ±6x tanpa membanjiri server ASTA DESA.
-// Diturunkan dari 6 (21 Nov 2026): tiap halaman di sana adalah kueri OFFSET
-// dalam yang memindai ratusan ribu baris, dan enam sekaligus terukur ikut
-// menjenuhkan database ASTA DESA. Demografi & kategori kini dibaca langsung
-// dari database (astadesaDb.service.js), jadi penyusuran tidak lagi mendesak.
-const KONKURENSI = Math.max(1, Number(process.env.ASTADESA_KONKURENSI || 3));
-// Rem penyusuran (lihat `ambilSemua`): kegagalan sesaat beruntun sebelum
-// mengerem, lama satu rem, dan berapa kali rem sebelum menyerah.
-const REM_AMBANG = 8;
-const REM_MS = 60 * 1000;
-const REM_MAKS = 10;
+
+// ── Sopan santun terhadap ASTA DESA ──────────────────────────────────────────
+// Surat tim ASTA DESA 2 Des 2026: penyusuran penuh terus-menerus (±41 ribu
+// permintaan/hari, halaman OFFSET sedalam page=4945) menjenuhkan disk mereka
+// dan membuat ASTA DESA 502/504 ±35 menit. Aturan di bawah memenuhi permintaan
+// mereka: satu permintaan dalam satu waktu, mundur 1-2-4-8 menit saat 5xx atau
+// time-out, penyusuran penuh hanya 00.00–05.00 WIB, dan di luar itu hanya
+// baris baru yang disusul (lihat `susulKepala`).
+//
+// Jeda mundur berturut-turut setelah 5xx/time-out/429. Setelah yang terakhir
+// pun gagal, penyusuran menyerah dan data lama tetap disajikan.
+const JEDA_MUNDUR_MENIT = [1, 2, 4, 8];
 // Setelah menyerah karena ASTA DESA tidak sehat, tunggu ini sebelum mulai lagi.
-const ISTIRAHAT_MS = 5 * 60 * 1000;
+const ISTIRAHAT_MS = 30 * 60 * 1000;
 const istirahat = new Map(); // kunci -> waktu boleh mulai lagi
+// Jalur yang ribuan halaman: disusuri penuh hanya di jendela malam (WIB), dan
+// paling sering sekali per PENUH_TIAP_MS. Jalur kecil (/users, ±25 halaman)
+// tetap seperti biasa.
+const SUSURAN_BESAR = new Set(['/sensuses', '/sensus-anggotas']);
+const JAM_PENUH_MULAI = 0;
+const JAM_PENUH_SELESAI = 5;
+const PENUH_TIAP_MS = 20 * 60 * 60 * 1000;
+// Batas halaman satu penyusulan kepala (5.000 baris baru). Bila tersentuh,
+// sisanya menunggu penyusuran penuh malam berikutnya.
+const KEPALA_MAKS_HALAMAN = 25;
+// Potret hasil penyusulan ditulis ke disk paling sering sekali per ini.
+const TULIS_KEPALA_MS = 3 * 60 * 60 * 1000;
+const potretKepalaPada = new Map(); // kunci -> kapan terakhir ditulis
 // Umur hasil penyusuran penuh. Lebih panjang dari cache per-halaman karena satu
 // penyusuran berarti ratusan permintaan ke ASTA DESA; rincian per kecamatan dan
 // demografi tidak berubah berarti dalam setengah jam. Selama umur ini lewat,
@@ -283,7 +295,10 @@ const progres = new Map(); // key -> { rows, terbaca, selesai, dari, total, mula
 const DIR_POTRET = process.env.ASTADESA_CACHE_DIR || path.join(__dirname, '../../storage/cache/asta-desa');
 // Potret yang lebih tua dari ini dibuang saja: angkanya terlalu jauh dari
 // keadaan sekarang untuk disajikan, bahkan sebagai data basi.
-const UMUR_POTRET_MAKS_MS = Number(process.env.ASTADESA_UMUR_POTRET_MS || 24 * 60 * 60 * 1000);
+// Tiga hari, bukan satu: penyusuran penuh kini hanya berjalan malam hari dan
+// bisa butuh lebih dari satu malam; membuang potret saat restart berarti
+// halaman kosong sampai malam berikutnya.
+const UMUR_POTRET_MAKS_MS = Number(process.env.ASTADESA_UMUR_POTRET_MS || 3 * 24 * 60 * 60 * 1000);
 const BARIS_PER_POTONG = 2000;
 
 // Map dan Set tidak punya bentuk JSON; hasil olahan penuh dengan keduanya
@@ -613,6 +628,147 @@ const ambilPengguna = async (path, params = {}, opts = {}) => {
   return promise;
 };
 
+const tidur = (ms) =>
+  new Promise((r) => {
+    const t = setTimeout(r, ms);
+    t.unref?.();
+  });
+
+// Antrean GLOBAL untuk seluruh permintaan penyusuran (penuh maupun kepala, semua
+// jalur): ASTA DESA meminta satu permintaan dalam satu waktu. `remSampai` juga
+// global — satu 5xx menghentikan semua penyusuran, bukan hanya yang mengalaminya.
+let antrean = Promise.resolve();
+let remSampai = 0;
+const antre = (fn) => {
+  const giliran = antrean.then(async () => {
+    const sisa = remSampai - Date.now();
+    if (sisa > 0) await tidur(sisa);
+    return fn();
+  });
+  antrean = giliran.catch(() => {});
+  return giliran;
+};
+
+/**
+ * Satu permintaan penyusuran lewat antrean, dengan mundur 1-2-4-8 menit pada
+ * 5xx, time-out, atau 429 (semuanya tiba sebagai 502/504/`dibatasi`). Setelah
+ * jeda terakhir masih gagal, dilempar sebagai `tidakSehat` (503).
+ */
+const mintaSabar = async (fn) => {
+  for (let ke = 0; ; ke += 1) {
+    try {
+      return await antre(fn);
+    } catch (err) {
+      const sesaat = err.dibatasi || err.status === 502 || err.status === 504;
+      if (!sesaat) throw err;
+      if (ke >= JEDA_MUNDUR_MENIT.length) {
+        const g = new AstaDesaError('ASTA DESA tidak sehat; penyusuran dihentikan, data lama tetap disajikan.', 503);
+        g.tidakSehat = true;
+        throw g;
+      }
+      const ms = Math.max(JEDA_MUNDUR_MENIT[ke] * 60 * 1000, (err.jedaDetik || 0) * 1000);
+      remSampai = Math.max(remSampai, Date.now() + ms);
+      console.warn(`[asta-desa] ${err.message} — semua penyusuran berhenti ${ms / 60000} mnt`);
+    }
+  }
+};
+
+const jamWib = () => (new Date().getUTCHours() + 7) % 24;
+
+/** Tunggu sampai jendela penyusuran penuh (00.00–05.00 WIB) bila sedang di luarnya. */
+const tungguJendela = async () => {
+  const jam = jamWib();
+  if (jam >= JAM_PENUH_MULAI && jam < JAM_PENUH_SELESAI) return;
+  // Pukul 00.00 WIB = 17.00 UTC.
+  const besok = new Date();
+  besok.setUTCHours(17 + JAM_PENUH_MULAI, 0, 0, 0);
+  if (besok <= Date.now()) besok.setUTCDate(besok.getUTCDate() + 1);
+  await tidur(besok - Date.now() + 1000);
+};
+
+// Bentuk paginator: lihat komentar TIGA BENTUK di `ambilSemua`.
+const bukaHalaman = (body) => {
+  const amplop = body?.data && !Array.isArray(body.data) ? body.data : body;
+  const data = Array.isArray(amplop?.data) ? amplop.data : Array.isArray(body?.data) ? body.data : [];
+  const total = Number(amplop?.total ?? body?.meta?.total ?? body?.total);
+  return { amplop, data, total: Number.isFinite(total) ? total : null };
+};
+
+const idDari = (r) => {
+  const id = Number(r?.id ?? r?.sensus_id);
+  return Number.isFinite(id) ? id : null;
+};
+
+/**
+ * Penyusulan KEPALA: tarik hanya baris yang lebih baru dari potret dan
+ * satukan. Kedua endpoint `/sensuses` mengurut terbaru dulu (admin: id desc;
+ * pengguna: created_at desc, id desc), jadi baris baru ada di halaman depan dan
+ * halaman depan murah bagi database mereka. Berhenti pada halaman pertama yang
+ * tidak seluruhnya baru.
+ *
+ * Perubahan & penghapusan baris lama TIDAK tertangkap di sini; itu tugas
+ * penyusuran penuh malam hari.
+ * shortcut: tanpa filter "diubah sejak" di ASTA DESA, suntingan baru terlihat
+ * keesokan harinya; ganti dengan `diubah_sejak` begitu tersedia.
+ */
+const susulKepala = async (kunci, path, params, minta, profil) => {
+  const lama = cache.get(kunci).value;
+  let idMaks = null;
+  for (const r of lama.rows || []) {
+    const id = idDari(r);
+    if (id !== null && (idMaks === null || id > idMaks)) idMaks = id;
+  }
+  // Baris potret tanpa id (profil yang hanya mengagregasi): tidak ada pijakan.
+  if (idMaks === null) return lama;
+
+  const baru = [];
+  let total = null;
+  let tuntas = false;
+  for (let hal = 1; hal <= KEPALA_MAKS_HALAMAN; hal += 1) {
+    const isi = bukaHalaman(await mintaSabar(() => minta(path, { ...params, page: hal, per_page: MAX_PER_PAGE })));
+    if (isi.total !== null) total = isi.total;
+    const segar = isi.data.filter((r) => (idDari(r) ?? -Infinity) > idMaks);
+    baru.push(...segar);
+    if (segar.length < isi.data.length || isi.data.length < MAX_PER_PAGE) {
+      tuntas = true;
+      break;
+    }
+  }
+
+  const pada = Date.now();
+  if (!baru.length) {
+    const tetap = { ...lama, total: total ?? lama.total };
+    cache.set(kunci, { value: tetap, at: pada });
+    return tetap;
+  }
+  // Olahan ditambah di tempat; ringkasan turunannya ikut segar pada
+  // penyusuran penuh berikutnya.
+  if (profil?.olah && lama.olahan) {
+    baru.forEach((r) => profil.olah.tambah(lama.olahan, r));
+    profil.olah.selesai(lama.olahan);
+  }
+  const ringkas = profil?.ringkas ? baru.map(profil.ringkas).filter((x) => x !== null && x !== undefined) : baru;
+  const terbaca = (lama.terbaca || 0) + baru.length;
+  const hasil = {
+    ...lama,
+    rows: [...ringkas, ...lama.rows],
+    terbaca,
+    total: total ?? lama.total,
+    kurang: total === null ? lama.kurang : Math.max(0, total - terbaca),
+    truncated: lama.truncated || !tuntas,
+    disusul_pada: new Date(pada).toISOString()
+  };
+  cache.set(kunci, { value: hasil, at: pada });
+  // Potret 1 juta baris ±280 MB: menulisnya tiap penyusulan berarti puluhan GB
+  // per hari. Baris yang belum tertulis tersusul lagi sesudah restart.
+  if (process.env.ASTADESA_POTRET !== '0' && profil && pada - (potretKepalaPada.get(kunci) || 0) > TULIS_KEPALA_MS) {
+    potretKepalaPada.set(kunci, pada);
+    simpanPotret(kunci, hasil, pada);
+  }
+  console.log(`[asta-desa] susul kepala ${kunci}: ${baru.length} baris baru`);
+  return hasil;
+};
+
 /**
  * Susuri seluruh halaman satu endpoint berpaginasi.
  *
@@ -622,7 +778,8 @@ const ambilPengguna = async (path, params = {}, opts = {}) => {
  *
  * opts:
  *   force    — abaikan cache (tetap tidak memulai penyusuran kedua bila satu
- *              sedang berjalan)
+ *              sedang berjalan). Pada SUSURAN_BESAR yang sudah berpotret,
+ *              artinya "susul baris baru", bukan susur ulang penuh.
  *   latar    — jangan tunggu penyusuran; sajikan hasil lama (atau "belum siap")
  *              dan biarkan penyusuran mengisi cache di latar
  *   pengguna — pakai jalur `/v1/...` (bukan `/admin`)
@@ -702,25 +859,11 @@ const ambilSemua = async (path, params = {}, opts = {}) => {
           belum_siap: true
         };
 
-  // Satu kunci, satu penyusuran — BAHKAN saat dipaksa. Dulu `force` memulai
-  // penyusuran baru di samping yang sedang berjalan; setiap klik "Muat ulang"
-  // menambah ratusan permintaan ke ASTA DESA dan tidak satu pun selesai lebih
-  // cepat karenanya.
-  if (inflight.has(kunci)) {
-    return opts.latar ? jawabanLatar() : inflight.get(kunci);
-  }
-
-  // Baru saja dihentikan rem karena ASTA DESA tidak sehat: jangan langsung
-  // mulai lagi hanya karena ada pengunjung — itulah yang dulu membanjirinya.
-  if ((istirahat.get(kunci) || 0) > Date.now()) {
-    if (opts.latar) return jawabanLatar();
-    throw new AstaDesaError('ASTA DESA baru saja tidak sehat; penyusuran ditunda sebentar.', 503);
-  }
-
   const batasBaris = opts.maxRows || MAX_ROWS_DEFAULT;
   const minta = opts.pengguna ? requestPengguna : requestMentah;
+  const besar = SUSURAN_BESAR.has(path);
 
-  const promise = (async () => {
+  const susurPenuh = async () => {
     const baris = [];
     const olahan = profil?.olah ? profil.olah.buat() : null;
     // Id yang sudah masuk, untuk menolak baris kembar.
@@ -751,8 +894,7 @@ const ambilSemua = async (path, params = {}, opts = {}) => {
     // Bentuk (c) paling mudah meleset: `body.data` di situ OBJEK, bukan array,
     // sehingga pembacaan gaya (a) menghasilkan nol baris tanpa satu pun galat.
     const serap = (body, halaman) => {
-      const amplop = body?.data && !Array.isArray(body.data) ? body.data : body;
-      const data = Array.isArray(amplop?.data) ? amplop.data : Array.isArray(body?.data) ? body.data : [];
+      const { amplop, data, total } = bukaHalaman(body);
 
       data.forEach((r) => {
         // Baris tanpa id tetap diambil: tidak ada yang bisa dipakai untuk
@@ -776,34 +918,16 @@ const ambilSemua = async (path, params = {}, opts = {}) => {
         halamanTerakhir =
           Number(amplop?.last_page ?? amplop?.meta?.last_page ?? body?.meta?.last_page ?? body?.last_page ?? 1) || 1;
       }
-      const total = Number(amplop?.total ?? body?.meta?.total ?? body?.total);
-      if (Number.isFinite(total)) totalMeta = total;
+      if (total !== null) totalMeta = total;
       return data.length;
     };
 
-    // Satu halaman dengan dua kali percobaan ulang. Dari ratusan permintaan,
-    // satu-dua yang tersendat itu normal; menggagalkan seluruh penyusuran
-    // karenanya berarti halaman tidak pernah punya data sama sekali.
-    //
-    // Throttle dari ASTA DESA (`dibatasi`) mendapat napas lebih panjang: lima
-    // kali, menunggu sesuai Retry-After (paling lama 30 detik). Membuang
-    // halamannya berarti angka per kecamatan bolong sampai siklus berikutnya.
+    // Satu halaman: jalur besar menunggu jendela malam dulu (penyusuran yang
+    // belum selesai pukul 05.00 berhenti di tempat dan lanjut malam berikutnya),
+    // lalu antre dan mundur lewat `mintaSabar`.
     const mintaHalaman = async (halaman) => {
-      for (let coba = 0; ; coba += 1) {
-        try {
-          return await minta(path, { ...params, page: halaman, per_page: MAX_PER_PAGE });
-        } catch (err) {
-          if (err.dibatasi) {
-            if (coba >= 5) throw err;
-            const jeda = Math.min(30, Math.max(2, err.jedaDetik ?? 3 * (coba + 1)));
-            await new Promise((r) => setTimeout(r, jeda * 1000));
-            continue;
-          }
-          // Galat konfigurasi (token/izin) tidak akan sembuh dengan mengulang.
-          if (coba >= 2 || (err.status && err.status !== 504 && err.status !== 502)) throw err;
-          await new Promise((r) => setTimeout(r, 1000 * (coba + 1)));
-        }
-      }
+      if (besar) await tungguJendela();
+      return mintaSabar(() => minta(path, { ...params, page: halaman, per_page: MAX_PER_PAGE }));
     };
 
     // Halaman pertama sendirian: dari sanalah jumlah halaman diketahui. Kalau
@@ -821,69 +945,22 @@ const ambilSemua = async (path, params = {}, opts = {}) => {
       kenaPagar = true;
     }
 
-    if (jumlahPertama > 0 && batasHalaman > 1) {
-      let berikut = 2;
-      // REM. ASTA DESA yang sedang tumbang tidak ditembak terus. Diukur 21 Nov
-      // 2026: saat ASTA DESA membalas 502 untuk semua orang (termasuk aplikasi
-      // petugas lapangan), penyusuran ini tetap mengirim ±300 permintaan/menit
-      // karena tiap halaman yang gagal langsung diganti halaman berikutnya.
-      // Sekarang kegagalan sesaat beruntun menghentikan SEMUA pekerja sejenak
-      // dan halaman itu diulang; terlalu sering mengerem berarti server memang
-      // tidak sehat — penyusuran dihentikan dan data lama tetap disajikan.
-      let gagalBeruntun = 0;
-      let kaliRem = 0;
-      let remSampai = 0;
-      let batal = null;
-      const pekerja = async () => {
-        while (berikut <= batasHalaman && !batal) {
-          const halaman = berikut;
-          berikut += 1;
-          for (;;) {
-            if (batal) return;
-            const jeda = remSampai - Date.now();
-            if (jeda > 0) await new Promise((r) => setTimeout(r, jeda));
-            try {
-              serap(await mintaHalaman(halaman), halaman);
-              gagalBeruntun = 0;
-              break;
-            } catch (err) {
-              // Galat izin/token pada halaman mana pun berarti semua halaman lain
-              // juga akan ditolak — hentikan, jangan diam-diam menyajikan nol.
-              if ((err.status === 401 || err.status === 403 || err.status === 503) && !err.dibatasi) {
-                batal = err;
-                throw err;
-              }
-              const sesaat = err.dibatasi || err.status === 502 || err.status === 504;
-              if (sesaat) gagalBeruntun += 1;
-              if (!sesaat || gagalBeruntun < REM_AMBANG) {
-                halamanGagal += 1;
-                break;
-              }
-              if (Date.now() >= remSampai) {
-                kaliRem += 1;
-                if (kaliRem > REM_MAKS) {
-                  batal = new AstaDesaError(
-                    `ASTA DESA tidak sehat (${REM_MAKS} kali mengerem); penyusuran dihentikan, data lama tetap disajikan.`,
-                    503
-                  );
-                  batal.tidakSehat = true;
-                  throw batal;
-                }
-                remSampai = Date.now() + REM_MS;
-                // Sesudah rem, SATU kegagalan sesaat lagi langsung mengerem:
-                // server yang masih tumbang tidak boleh menghabiskan halaman.
-                gagalBeruntun = REM_AMBANG - 1;
-                console.warn(`[asta-desa] ${kunci}: ${REM_AMBANG} kegagalan beruntun, mengerem ${REM_MS / 1000} dtk (ke-${kaliRem})`);
-              }
-              // Halaman ini diulang setelah rem.
-            }
-          }
-          jalanIni.selesai += 1;
-          jalanIni.terbaca = terbaca;
-          if (totalMeta !== null) jalanIni.total = totalMeta;
-        }
-      };
-      await Promise.all(Array.from({ length: Math.min(KONKURENSI, batasHalaman - 1) }, pekerja));
+    // Berurutan, satu halaman satu waktu (dan antrean global di `mintaSabar`
+    // menjamin tidak ada penyusuran lain yang menyela). 5xx/time-out sudah
+    // dimundurkan di `mintaSabar`; yang lolos ke sini hanya galat tetap.
+    for (let halaman = 2; jumlahPertama > 0 && halaman <= batasHalaman; halaman += 1) {
+      try {
+        serap(await mintaHalaman(halaman), halaman);
+      } catch (err) {
+        // Galat izin/token pada halaman mana pun berarti semua halaman lain
+        // juga akan ditolak, dan `tidakSehat` (503) berarti mundur sudah habis —
+        // hentikan, jangan diam-diam menyajikan nol.
+        if (err.status === 401 || err.status === 403 || err.status === 503) throw err;
+        halamanGagal += 1;
+      }
+      jalanIni.selesai += 1;
+      jalanIni.terbaca = terbaca;
+      if (totalMeta !== null) jalanIni.total = totalMeta;
     }
 
     // Berapa baris yang tidak sempat terbaca.
@@ -939,14 +1016,62 @@ const ambilSemua = async (path, params = {}, opts = {}) => {
     // apa adanya — dan itu tidak boleh berpindah dari memori ke berkas.
     if (process.env.ASTADESA_POTRET !== '0' && profil) simpanPotret(kunci, hasil, pada);
     return hasil;
-  })().catch((err) => {
-    inflight.delete(kunci);
-    progres.delete(kunci);
-    if (err?.tidakSehat) istirahat.set(kunci, Date.now() + ISTIRAHAT_MS);
-    throw err;
-  });
+  };
 
-  inflight.set(kunci, promise);
+  const mulaiPenuh = () => {
+    const promise = susurPenuh().catch((err) => {
+      inflight.delete(kunci);
+      progres.delete(kunci);
+      if (err?.tidakSehat) istirahat.set(kunci, Date.now() + ISTIRAHAT_MS);
+      throw err;
+    });
+    inflight.set(kunci, promise);
+    return promise;
+  };
+
+  // Jalur besar yang sudah punya potret: siang hari (dan tiap "Muat ulang")
+  // hanya baris baru yang disusul. Penyusuran penuh hanya bila potretnya
+  // sudah PENUH_TIAP_MS — dan itu pun menunggu jendela malam di `mintaHalaman`.
+  if (besar && tersimpan) {
+    const umurPenuh = Date.now() - (Date.parse(tersimpan.value.disusun_pada) || 0);
+    if (umurPenuh > PENUH_TIAP_MS && !inflight.has(kunci) && !((istirahat.get(kunci) || 0) > Date.now())) {
+      mulaiPenuh().catch((err) => console.error(`[asta-desa] penyusuran penuh ${kunci} gagal:`, err.message));
+    }
+    const kunciKepala = `KEPALA ${kunci}`;
+    let kepala = inflight.get(kunciKepala);
+    if (!kepala) {
+      if ((istirahat.get(kunciKepala) || 0) > Date.now()) return opts.latar ? jawabanLatar() : tersimpan.value;
+      kepala = susulKepala(kunci, path, params, minta, profil)
+        .catch((err) => {
+          if (err?.tidakSehat) istirahat.set(kunciKepala, Date.now() + ISTIRAHAT_MS);
+          throw err;
+        })
+        .finally(() => inflight.delete(kunciKepala));
+      inflight.set(kunciKepala, kepala);
+    }
+    if (opts.latar) {
+      kepala.catch((err) => console.error(`[asta-desa] susul kepala ${kunci} gagal:`, err.message));
+      return jawabanLatar();
+    }
+    return kepala;
+  }
+
+  // Satu kunci, satu penyusuran — BAHKAN saat dipaksa. Dulu `force` memulai
+  // penyusuran baru di samping yang sedang berjalan; setiap klik "Muat ulang"
+  // menambah ratusan permintaan ke ASTA DESA dan tidak satu pun selesai lebih
+  // cepat karenanya.
+  if (inflight.has(kunci)) {
+    return opts.latar ? jawabanLatar() : inflight.get(kunci);
+  }
+
+  // Baru saja dihentikan karena ASTA DESA tidak sehat: jangan langsung mulai
+  // lagi hanya karena ada pengunjung — itulah yang dulu membanjirinya.
+  if ((istirahat.get(kunci) || 0) > Date.now()) {
+    if (opts.latar) return jawabanLatar();
+    throw new AstaDesaError('ASTA DESA baru saja tidak sehat; penyusuran ditunda sebentar.', 503);
+  }
+
+  const promise = mulaiPenuh();
 
   // Mode latar: penyusuran penuh memakan menit, sementara axios di frontend
   // menyerah pada detik ke-30. Menunggunya berarti halaman TIDAK PERNAH tampil.

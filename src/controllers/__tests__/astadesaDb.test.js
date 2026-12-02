@@ -7,7 +7,7 @@ jest.mock('../../services/astadesa.service', () => ({}));
 jest.mock('../../services/astadesaDb.service', () => ({ aktif: () => false }));
 jest.mock('../../utils/activityLogger', () => ({ log: jest.fn() }));
 
-const { susunDemografiDb, cocokNilaiKolom, jkDari } = require('../astadesa.controller').__uji;
+const { susunDemografiDb, cocokNilaiKolom, jkDari, rekapBaris } = require('../astadesa.controller').__uji;
 
 // Baris seperti keluaran agregatAnggota(): gj/gp/gh/gd = grouping() per dimensi.
 const jkUsia = (kec, desa, jk, usia, n) => ({ kec, desa, jk, usia, gj: 0, gp: 1, gh: 1, gd: 1, n });
@@ -80,5 +80,39 @@ describe('cocokNilaiKolom', () => {
     expect(cocokNilaiKolom('', '__kosong__')).toBe(true);
     expect(cocokNilaiKolom([], '__kosong__')).toBe(true);
     expect(cocokNilaiKolom('Bisa', '__kosong__')).toBe(false);
+  });
+});
+
+describe('rekapBaris inkremental', () => {
+  const baris = (id) => ({
+    id,
+    kecamatan: `Kec ${id % 3}`,
+    desa: `Desa ${id % 7}`,
+    status: id % 2 ? 'terverifikasi' : 'menunggu',
+    petugas: `P${id % 5}`,
+    tanggal: `2026-11-${String(1 + (id % 9)).padStart(2, '0')}`,
+    jumlah_anggota: 1 + (id % 4),
+    lat: id % 3 ? -6.5 : null
+  });
+
+  test('baris baru + potret lama (objek sama) = rekap dihitung dari nol', () => {
+    const lama = Array.from({ length: 500 }, (_, i) => baris(500 - i));
+    const awal = rekapBaris(lama);
+    const desaAwal = JSON.stringify(awal.per_desa);
+    const susul = [...Array.from({ length: 40 }, (_, i) => baris(540 - i)), ...lama];
+    const inkremental = rekapBaris(susul);
+    // Pembanding: salinan objek baru memaksa hitung penuh.
+    const penuh = rekapBaris(susul.map((r) => ({ ...r })));
+    // Urutan baris yang totalnya seri boleh berbeda (urutan masuk Map); isinya harus sama.
+    const rapi = (v) =>
+      Array.isArray(v)
+        ? v.map(rapi).sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)))
+        : v && typeof v === 'object'
+        ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, rapi(x)]))
+        : v;
+    expect(rapi(inkremental)).toEqual(rapi(penuh));
+    expect(inkremental.per_status.reduce((n, s) => n + s.total, 0)).toBe(540);
+    // Hasil lama tidak ikut berubah oleh akumulasi berikutnya.
+    expect(JSON.stringify(awal.per_desa)).toBe(desaAwal);
   });
 });

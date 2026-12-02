@@ -649,18 +649,39 @@ const kesiapanSusur = (semua, totalHidup = null, susulan = null) => {
  *
  * `rows` sudah berbentuk `normalSensus` (PROFIL_ADMIN), jadi tidak dinormalkan
  * ulang di sini.
+ *
+ * INKREMENTAL. Penyusulan kepala (service `susulKepala`) menghasilkan array
+ * `[...baris baru, ...potret lama]` dengan objek lama yang SAMA. Bila itu
+ * terdeteksi, hanya baris baru yang ditambahkan ke akumulasi sebelumnya:
+ * menghitung ulang 1,1 juta baris terukur ±750 ms yang menahan event loop
+ * seluruh backend, dan penyusulan terjadi tiap ±28 menit.
  */
+const akumRekap = () => ({
+  perKecamatan: new Map(), // kecamatan -> { total, desa:Set, status:Map, berkoordinat }
+  perStatus: new Map(),
+  perPetugas: new Map(), // petugas -> { total, kecamatan:Set }
+  perHari: new Map(),
+  perDesa: new Map(), // "kec|desa" -> { kecamatan, desa, total }
+  berkoordinat: 0,
+  totalAnggota: 0
+});
+let rekapLalu = null; // { rows, akum } — sumber dan akumulasi rekap terakhir
+
 const rekapBaris = (rows) =>
   dariTurunan(rows, 'rekap', rows.length, () => {
-    const perKecamatan = new Map(); // kecamatan -> { total, desa:Set, status:Map, berkoordinat }
-    const perStatus = new Map();
-    const perPetugas = new Map(); // petugas -> { total, kecamatan:Set }
-    const perHari = new Map();
-    const perDesa = new Map(); // "kec|desa" -> { kecamatan, desa, total }
-    let berkoordinat = 0;
-    let totalAnggota = 0;
+    const lalu = rekapLalu;
+    const tambahan = lalu ? rows.length - lalu.rows.length : -1;
+    const sambung =
+      tambahan >= 0 &&
+      lalu.rows.length > 0 &&
+      rows[tambahan] === lalu.rows[0] &&
+      rows[rows.length - 1] === lalu.rows[lalu.rows.length - 1];
+    const akum = sambung ? lalu.akum : akumRekap();
+    rekapLalu = { rows, akum };
+    const { perKecamatan, perStatus, perPetugas, perHari, perDesa } = akum;
 
-    rows.forEach((r) => {
+    for (let i = 0, sampai = sambung ? tambahan : rows.length; i < sampai; i += 1) {
+      const r = rows[i];
       const kec = perKecamatan.get(r.kecamatan) || {
         total: 0,
         desa: new Set(),
@@ -690,14 +711,15 @@ const rekapBaris = (rows) =>
       d.total += 1;
       perDesa.set(kunciDesa, d);
 
-      if (r.lat !== null) berkoordinat += 1;
-      if (r.jumlah_anggota) totalAnggota += r.jumlah_anggota;
-    });
+      if (r.lat !== null) akum.berkoordinat += 1;
+      if (r.jumlah_anggota) akum.totalAnggota += r.jumlah_anggota;
+    }
 
-    const daftarDesa = Array.from(perDesa.values());
+    // Disalin: objek di `perDesa` terus diubah oleh penyusulan berikutnya.
+    const daftarDesa = Array.from(perDesa.values(), (d) => ({ ...d }));
     return {
-      berkoordinat,
-      totalAnggota,
+      berkoordinat: akum.berkoordinat,
+      totalAnggota: akum.totalAnggota,
       jumlahKecamatan: Array.from(perKecamatan.keys()).filter((k) => k !== 'Tidak diketahui').length,
       jumlahDesa: daftarDesa.filter((d) => d.desa !== 'Tidak diketahui').length,
       jumlahPetugas: perPetugas.size,
@@ -2515,7 +2537,7 @@ const cocokNilaiKolom = (mentah, nilai) => {
 };
 
 // Hanya untuk uji: fungsi murni di atas.
-exports.__uji = { saringOrang, susunDaftarNama, itemAnggota, cocokNilaiKolom, susunDemografiDb, jkDari };
+exports.__uji = { rekapBaris, saringOrang, susunDaftarNama, itemAnggota, cocokNilaiKolom, susunDemografiDb, jkDari };
 
 /**
  * GET /api/asta-desa/demografi/wilayah
@@ -3513,6 +3535,7 @@ exports.mulaiPemanasan = () => {
   // Jeda awal supaya tidak berebut dengan pekerjaan menyala lainnya.
   setTimeout(() => panaskan(false), 20 * 1000).unref();
   // Sedikit sebelum TTL habis, supaya pengunjung hampir tidak pernah menjumpai
-  // hasil yang kedaluwarsa.
+  // hasil yang kedaluwarsa. Untuk /sensuses ini hanya menyusul baris baru;
+  // penyusuran penuhnya diatur service (malam hari, lihat SUSURAN_BESAR).
   setInterval(() => panaskan(true), Math.max(5 * 60 * 1000, asta.TTL_SUSUR_MS - 2 * 60 * 1000)).unref();
 };

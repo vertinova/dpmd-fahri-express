@@ -255,6 +255,24 @@ halaman pada detik yang sama tidak menjadi lima panggilan ke ASTA DESA.
 
 Tombol **Muat ulang** membuang keduanya lalu menarik ulang dengan `force=1`.
 
+### Aturan penyusuran (sejak surat tim ASTA DESA, 2 Des 2026)
+
+Pada 2 Des 2026 18.26–19.00 WIB ASTA DESA 502/504 ±35 menit. Penyebab menurut
+tim mereka: penyusuran penuh kita yang terus-menerus (±41 ribu permintaan/hari,
+halaman OFFSET sedalam `page=4945`, pengurutan besar tumpah ke disk). Aturan yang
+sekarang berlaku di `ambilSemua` (`src/services/astadesa.service.js`):
+
+| Aturan | Isi |
+| --- | --- |
+| Satu permintaan dalam satu waktu | Seluruh permintaan penyusuran (semua jalur) lewat satu antrean global. Tidak ada paralel. |
+| Mundur saat bermasalah | 5xx, time-out, atau 429 menghentikan **semua** penyusuran 1, 2, 4, lalu 8 menit. Masih gagal → menyerah, data lama disajikan, coba lagi 30 menit kemudian. |
+| Penyusuran penuh | Hanya `/sensuses` (admin & pengguna) dan `/sensus-anggotas`, paling sering sekali per 20 jam, dan halamannya hanya diminta pukul 00.00–05.00 WIB. Yang belum selesai pukul 05.00 berhenti di tempat dan lanjut malam berikutnya. |
+| Di luar itu | Hanya **penyusulan kepala** (`susulKepala`): halaman depan sampai bertemu id yang sudah ada di potret, paling banyak 25 halaman. Pemanasan tiap ±28 menit dan tombol Muat ulang memakai jalur ini. |
+
+Batasnya: suntingan dan penghapusan baris lama baru terlihat setelah penyusuran
+penuh malam berikutnya. Itu hilang begitu ASTA DESA menyediakan filter "diubah
+sejak" di `/admin/sensuses`.
+
 ---
 
 ## 6. Berkas
