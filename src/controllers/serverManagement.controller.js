@@ -311,9 +311,11 @@ exports.securityGeo = async (req, res) => {
 
 exports.securityTimeline = async (req, res) => {
   try {
-    res.json({ success: true, data: { ...(await security.getTimeline(String(req.query.range || '24h'))), server: SERVER_LOCATION } });
+    const { range, dari, sampai } = req.query;
+    const data = await security.getTimeline({ range: String(range || '24h'), dari: dari && String(dari), sampai: sampai && String(sampai) });
+    res.json({ success: true, data: { ...data, server: SERVER_LOCATION } });
   } catch (error) {
-    gagal(res, error);
+    gagal(res, error, error.status || 500);
   }
 };
 

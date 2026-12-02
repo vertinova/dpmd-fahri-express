@@ -532,34 +532,106 @@ const cekHoneypot = ({ ip, method = null, path, userAgent = null, source = 'app'
 
 /* ─────────────────────── Peta ancaman (globe) ─────────────────────── */
 
+// Kejadian paling banyak yang dikirim untuk animasi replay. Di atas itu
+// disampel merata (kritis selalu ikut); rekap angkanya tetap dari seluruh data.
+const MAKS_REPLAY = 8000;
+const SETAHUN_MS = 366 * 24 * 3600 * 1000;
+
 /**
- * Kejadian ber-lokasi berurutan waktu untuk replay di globe. Lokasi diambil
- * dari tabel cache geo, jadi hanya IP yang sudah pernah dicari yang ikut.
+ * Rentang replay: `dari`/`sampai` (ISO, maks 1 tahun) atau preset `range`.
+ * Mengembalikan { awal, akhir } dalam ms epoch; galat berstatus 400 bila tidak sah.
  */
-const getTimeline = async (range = '24h') => {
+const rentangReplay = ({ range = '24h', dari, sampai } = {}, kini = Date.now()) => {
+  if (!dari && !sampai) return { awal: kini - (RENTANG[range] || 24) * 3600 * 1000, akhir: kini };
+  const tolak = (pesan) => Object.assign(new Error(pesan), { status: 400 });
+  const awal = Date.parse(dari);
+  const akhir = sampai ? Math.min(Date.parse(sampai), kini) : kini;
+  if (!Number.isFinite(awal) || !Number.isFinite(akhir)) throw tolak('Tanggal rentang replay tidak sah.');
+  if (awal >= akhir) throw tolak('Awal rentang harus sebelum akhirnya (dan tidak di masa depan).');
+  if (akhir - awal > SETAHUN_MS) throw tolak('Rentang replay paling panjang satu tahun.');
+  return { awal, akhir };
+};
+
+/**
+ * Kejadian ber-lokasi berurutan waktu untuk replay di globe, plus rekap
+ * forensik seluruh kejadian pada rentang itu. Lokasi diambil dari tabel cache
+ * geo, jadi hanya IP yang sudah pernah dicari yang ikut animasi; rekap
+ * menghitung semuanya.
+ */
+const getTimeline = async (opsi = {}) => {
   await flush();
-  const jam = RENTANG[range] || 24;
+  const kini = Date.now();
+  const { awal, akhir } = rentangReplay(opsi, kini);
+  // Batas dinyatakan relatif terhadap NOW() database, seperti kueri lain di
+  // berkas ini, supaya tidak terjebak beda zona waktu kolom created_at.
+  const p = [(kini - awal) / 1000, (kini - akhir) / 1000];
+  const where = `e.created_at >= NOW() - make_interval(secs => ?::float8)
+           AND e.created_at <= NOW() - make_interval(secs => ?::float8)
+           AND e.event_type NOT IN ('blocked_request', 'geo_blocked')`;
+
+  const [[r], jenis, [sejak]] = await Promise.all([
+    store.query(
+      `SELECT COUNT(*)::int AS n, COUNT(DISTINCT e.ip_address)::int AS ip,
+              COUNT(*) FILTER (WHERE e.severity = 'critical')::int AS critical,
+              COUNT(*) FILTER (WHERE e.severity = 'high')::int AS high,
+              COUNT(*) FILTER (WHERE e.severity = 'medium')::int AS medium,
+              COUNT(*) FILTER (WHERE e.severity NOT IN ('critical', 'high', 'medium'))::int AS low
+         FROM server_security_events e WHERE ${where}`,
+      ...p,
+    ),
+    store.query(
+      `SELECT e.event_type AS type, COUNT(*)::int AS n FROM server_security_events e
+        WHERE ${where} GROUP BY e.event_type ORDER BY n DESC LIMIT 6`,
+      ...p,
+    ),
+    store.query('SELECT MIN(created_at) AS t FROM server_security_events'),
+  ]);
+
+  let negara = [];
   let baris = [];
+  let berlokasi = 0;
+  let langkah = 1;
   try {
+    negara = await store.query(
+      `SELECT COALESCE(g.country_code, '??') AS cc, COUNT(*)::int AS n, COUNT(DISTINCT e.ip_address)::int AS ip
+         FROM server_security_events e LEFT JOIN server_ip_geo g ON g.ip_address = e.ip_address
+        WHERE ${where} GROUP BY 1 ORDER BY n DESC LIMIT 8`,
+      ...p,
+    );
+    const geoWhere = `${where} AND g.lat IS NOT NULL`;
+    [{ n: berlokasi }] = await store.query(
+      `SELECT COUNT(*)::int AS n FROM server_security_events e
+         JOIN server_ip_geo g ON g.ip_address = e.ip_address WHERE ${geoWhere}`,
+      ...p,
+    );
+    langkah = Math.max(1, Math.ceil(berlokasi / MAKS_REPLAY));
     baris = await store.query(
-      `SELECT e.id, e.created_at AS t, e.ip_address AS ip, e.severity AS sev, e.event_type AS type,
-              g.lat, g.lon, g.country_code AS cc
-         FROM server_security_events e
-         JOIN server_ip_geo g ON g.ip_address = e.ip_address
-        WHERE e.created_at >= NOW() - ${selang(jam, 'HOUR')}
-          AND e.event_type NOT IN ('blocked_request', 'geo_blocked')
-          AND g.lat IS NOT NULL
-        ORDER BY e.id DESC LIMIT 6000`,
+      `SELECT id, t, ip, sev, type, lat, lon, cc FROM (
+         SELECT e.id, e.created_at AS t, e.ip_address AS ip, e.severity AS sev, e.event_type AS type,
+                g.lat, g.lon, g.country_code AS cc, ROW_NUMBER() OVER (ORDER BY e.id) AS rn
+           FROM server_security_events e
+           JOIN server_ip_geo g ON g.ip_address = e.ip_address
+          WHERE ${geoWhere}) x
+        WHERE (rn - 1) % ${langkah} = 0 OR sev = 'critical'
+        ORDER BY id`,
+      ...p,
     );
   } catch (error) {
     // Tabel geo belum ada (belum pernah ada lookup) → replay kosong.
     if (!/server_ip_geo/.test(error.message)) throw error;
   }
+
   return {
-    range,
-    events: baris.reverse().map((b) => ({
+    range: opsi.dari || opsi.sampai ? 'kustom' : opsi.range || '24h',
+    dari: new Date(awal).toISOString(),
+    sampai: new Date(akhir).toISOString(),
+    events: baris.map((b) => ({
       id: b.id, t: new Date(b.t).getTime(), ip: b.ip, sev: b.sev, type: b.type, lat: Number(b.lat), lon: Number(b.lon), cc: b.cc,
     })),
+    rekap: { ...r, berlokasi, negara, jenis: jenis.map((j) => ({ ...j, label: EVENT_TYPES[j.type]?.label || j.type })) },
+    sampel: langkah > 1 ? { total: berlokasi, diambil: baris.length } : null,
+    tersedia_sejak: sejak?.t ? new Date(sejak.t).toISOString() : null,
+    retensi_hari: Math.round(Number(store.getConfigSync().security.retention_days) || 30),
   };
 };
 
@@ -719,6 +791,7 @@ module.exports = {
   listEvents,
   getGeoMap,
   getTimeline,
+  rentangReplay,
   negaraDiblokir,
   cekHoneypot,
   hapusSemuaKejadian,
