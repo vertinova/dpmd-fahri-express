@@ -5,7 +5,7 @@
  */
 const fs = require('fs');
 const path = require('path');
-const { LABEL_KOLOM, labelKolom, labelIsian } = require('../labelKolomBumdes');
+const { LABEL_KOLOM, labelKolom, labelIsian, urutkanKolom } = require('../labelKolomBumdes');
 
 const kolomBumdes = () => {
   const skema = fs.readFileSync(path.join(__dirname, '../../../prisma/schema.prisma'), 'utf8');
@@ -40,5 +40,22 @@ describe('label kolom ekspor BUM Desa', () => {
   it('kolom baru yang belum dipetakan tetap terbaca, isian daftar berlabel', () => {
     expect(labelKolom('KolomBaruUji2027')).toBe('Kolom Baru Uji 2027');
     expect(labelIsian('RiwayatOmsetLaba', 'laba')).toBe('Laba / Rugi (Rp)');
+  });
+
+  it('kolom ekspor berurutan seperti formulir, kolom impor lama di belakang', () => {
+    const urut = urutkanKolom(['KolomBaruUji2027', ...kolomBumdes()]);
+    const i = (k) => urut.indexOf(k);
+    // Identitas → kepengurusan → usaha, sesuai urutan seksi formulir.
+    expect(i('namabumdesa')).toBeLessThan(i('TelfonBumdes'));
+    expect(i('TelfonBumdes')).toBeLessThan(i('NamaPenasihat'));
+    expect(i('NamaStafLainnya')).toBeLessThan(i('TotalTenagaKerja'));
+    expect(urut.slice(i('TotalTenagaKerja'), i('TotalTenagaKerja') + 6)).toEqual([
+      'TotalTenagaKerja', 'KategoriUsaha', 'JenisUsahaUtama',
+      'KategoriUsahaPangan', 'KeteranganUsahaKetahananPangan', 'UnitUsaha',
+    ]);
+    for (const lama of ['JenisUsaha', 'JenisUsahaKetahananPangan', 'JenisUsahaLainnya', 'ECommerce']) {
+      expect(i(lama)).toBeGreaterThan(i('CatatanTambahan'));
+    }
+    expect(urut[urut.length - 1]).toBe('KolomBaruUji2027');
   });
 });

@@ -33,7 +33,7 @@ const archiver = require('archiver');
 const prisma = require('../config/prisma');
 const logger = require('../utils/logger');
 const ActivityLogger = require('../utils/activityLogger');
-const { labelKolom, labelIsian } = require('../config/labelKolomBumdes');
+const { labelKolom, labelIsian, urutkanKolom } = require('../config/labelKolomBumdes');
 
 const JWT_SECRET = process.env.JWT_SECRET;
 const UMUR_TIKET_DETIK = 120;
@@ -443,8 +443,9 @@ class BumdesEksporController {
     // yang ditulis tangan: kolom baru di tabel `bumdes` ikut terekspor tanpa
     // harus menyentuh berkas ini lagi.
     const kolomDaftar = new Set(LEMBAR_DAFTAR.map(([k]) => k));
-    const kolomUtama = Object.keys(rows[0] || {})
-      .filter((k) => k !== 'bumdes_produk' && !kolomDaftar.has(k));
+    // Urutannya mengikuti formulir pengisian, bukan urutan kolom di database.
+    const kolomUtama = urutkanKolom(Object.keys(rows[0] || {})
+      .filter((k) => k !== 'bumdes_produk' && !kolomDaftar.has(k)));
 
     // Data baru (diisi desa lewat web) dan data lama (impor/arsip) dipisah ke
     // lembar sendiri; ekspor satu sumber cukup satu lembar.

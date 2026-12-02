@@ -8,6 +8,11 @@
 // Kolom yang tidak punya isian di formulir (impor rekap lama, catatan SPKED)
 // diberi label yang bisa dibaca, dan kolom lama yang konsepnya sudah
 // digantikan isian baru ditandai "(impor lama)" supaya tidak tertukar.
+//
+// URUTAN kunci di LABEL_KOLOM = urutan kolom di berkas ekspor: isian formulir
+// dulu (identitas → kepengurusan → usaha → …), kolom lama/arsip di belakang.
+// Kolom "(impor lama)" sengaja tidak diselipkan di antara isian formulir:
+// perekap mengira isinya data baru dan urutan formulirnya jadi terputus.
 
 const PENGURUS = [
   ['Penasihat', 'Penasihat'],
@@ -63,10 +68,6 @@ const LABEL_KOLOM = {
   KategoriUsahaPangan: 'Kategori Usaha Ketahanan Pangan',
   KeteranganUsahaKetahananPangan: 'Keterangan Jenis Usaha Ketahanan Pangan',
   UnitUsaha: 'Unit Usaha BUM Desa',
-  JenisUsaha: 'Kategori Usaha Utama (impor lama)',
-  JenisUsahaKetahananPangan: 'Kategori Usaha Ketahanan Pangan (impor lama)',
-  JenisUsahaLainnya: 'Unit Usaha (impor lama)',
-  JenisUsaha2021: 'Jenis Usaha 2021',
 
   // ── Permodalan, aset, omset (isian bertahun di lembar sendiri) ──
   RiwayatPermodalan: 'Penyertaan Modal',
@@ -94,8 +95,14 @@ const LABEL_KOLOM = {
   BantuanLaptopShopee: 'Bantuan Laptop Shopee',
   BantuanLainnya: 'Bantuan Lainnya',
   MediaSosial: 'Media Sosial & E-Commerce',
-  ECommerce: 'E-Commerce (impor lama)',
   CatatanTambahan: 'Catatan Tambahan',
+
+  // ── Isian lama yang sudah digantikan isian formulir di atas ──
+  JenisUsaha: 'Kategori Usaha Utama (impor lama)',
+  JenisUsahaKetahananPangan: 'Kategori Usaha Ketahanan Pangan (impor lama)',
+  JenisUsahaLainnya: 'Unit Usaha (impor lama)',
+  JenisUsaha2021: 'Jenis Usaha 2021',
+  ECommerce: 'E-Commerce (impor lama)',
 
   // ── Pemeringkatan & status badan hukum ──
   Pemeringkatan2022: 'Pemeringkatan 2022',
@@ -223,4 +230,11 @@ const rapikanNama = (k) =>
 const labelKolom = (k) => LABEL_KOLOM[k] || rapikanNama(k);
 const labelIsian = (daftar, k) => LABEL_ISIAN[daftar]?.[k] || rapikanNama(k);
 
-module.exports = { LABEL_KOLOM, LABEL_ISIAN, labelKolom, labelIsian };
+const URUTAN = Object.keys(LABEL_KOLOM);
+/** Urutkan kolom seperti formulir (urutan LABEL_KOLOM); kolom tak berlabel di belakang. */
+const urutkanKolom = (kolom) => {
+  const posisi = (k) => (URUTAN.includes(k) ? URUTAN.indexOf(k) : URUTAN.length);
+  return [...kolom].sort((a, b) => posisi(a) - posisi(b));
+};
+
+module.exports = { LABEL_KOLOM, LABEL_ISIAN, labelKolom, labelIsian, urutkanKolom };
