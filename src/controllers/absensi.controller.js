@@ -24,8 +24,11 @@ const awalanPesan = (req) => (adalahPerangkat(req) ? AWALAN_PESAN_PD : '');
 // Bentuk user perangkat desa dari DB; dipetakan ke bentuk pegawai oleh petakanUserPD.
 const SELECT_USER_PD = {
   id: true, name: true, email: true, avatar: true, device_id: true, desa_id: true, role: true,
-  aparatur_desa: { select: { nama_lengkap: true, jabatan: true, nipd: true } },
+  aparatur_desa: { select: { nama_lengkap: true, jabatan: true, nipd: true, file_pas_foto: true } },
 };
+
+// Pas foto dari data Aparatur Desa, dipakai sebagai foto akun perangkat desa.
+const fotoAparatur = (a) => (a?.file_pas_foto ? `/uploads/aparatur_desa_files/${a.file_pas_foto}` : null);
 
 // Aparatur yang boleh presensi: aktif, terverifikasi, ber-NIPD.
 const FILTER_APARATUR_PRESENSI = {
@@ -53,6 +56,7 @@ async function petakanUserPD(daftar) {
     const d = petaDesa.get(String(u.desa_id));
     return {
       ...sisa,
+      avatar: fotoAparatur(a) || sisa.avatar,
       pegawai: {
         nama_pegawai: a?.nama_lengkap ?? u.name,
         jabatan: a?.jabatan ?? null,
@@ -124,7 +128,7 @@ async function muatPerangkat(userId) {
     where: { id: userId },
     select: {
       name: true, device_id: true, desa_id: true,
-      aparatur_desa: { select: { nama_lengkap: true, jabatan: true, nipd: true, status: true, status_verifikasi: true } },
+      aparatur_desa: { select: { nama_lengkap: true, jabatan: true, nipd: true, status: true, status_verifikasi: true, file_pas_foto: true } },
     },
   });
   const a = user?.aparatur_desa;
@@ -1525,6 +1529,7 @@ const absensiController = {
             nama: info.aparatur?.nama_lengkap || info.user?.name,
             jabatan: info.aparatur?.jabatan || null,
             nipd: info.aparatur?.nipd || null,
+            foto: fotoAparatur(info.aparatur),
             desa: info.desa ? { id: info.desa.id, nama: info.desa.nama, kecamatan: info.desa.kecamatans } : null,
             device_registered: !!info.user?.device_id,
             is_holiday: libur.isHoliday,
