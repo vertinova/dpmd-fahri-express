@@ -288,7 +288,7 @@ const checkRole = (...roles) => {
 // Rute rekap presensi perangkat desa yang boleh dibaca operator Aparatur Desa.
 const RUTE_OPERATOR_DESA = new Set([
   '/admin/dashboard-hari-ini', '/admin/rekap-pegawai', '/admin/history/:userId',
-  '/admin/rekap', '/admin/pegawai-absensi', '/admin/presensi-kosong', '/admin/settings',
+  '/admin/rekap', '/admin/pegawai-absensi', '/admin/presensi-kosong', '/admin/settings', '/admin/menit-kerja',
 ]);
 
 const checkAbsensiAdmin = async (req, res, next) => {

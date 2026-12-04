@@ -31,6 +31,7 @@ const swalayan = perangkat ? [auth, hanyaPerangkat] : [auth];
 router.get('/check-eligible', ...swalayan, absensiController.checkEligible);
 router.get('/today', ...swalayan, absensiController.getToday);
 router.get('/history', ...swalayan, absensiController.getHistory);
+router.get('/menit-kerja', ...swalayan, absensiController.getMenitKerja);
 router.post('/clock-in', ...swalayan, absensiController.clockIn);
 router.post('/clock-out', ...swalayan, absensiController.clockOut);
 router.post('/izin', ...swalayan, absensiController.submitIzin);
@@ -60,6 +61,7 @@ router.get('/admin/dashboard-hari-ini', auth, checkAbsensiAdmin, absensiControll
 router.get('/admin/rekap-pegawai', auth, checkAbsensiAdmin, absensiController.getRekapPegawai);
 router.get('/admin/history/:userId', auth, checkAbsensiAdmin, absensiController.getHistoryPerUser);
 router.get('/admin/rekap', auth, checkAbsensiAdmin, absensiController.getRekapAdmin);
+router.get('/admin/menit-kerja', auth, checkAbsensiAdmin, absensiController.getAdminMenitKerja);
 router.get('/admin/pegawai-absensi', auth, checkAbsensiAdmin, absensiController.getPegawaiAbsensi);
 router.get('/admin/presensi-kosong', auth, checkAbsensiAdmin, absensiController.getMissingAttendance);
 router.get('/admin/settings', auth, checkAbsensiAdmin, absensiController.getSettings);

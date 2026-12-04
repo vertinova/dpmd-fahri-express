@@ -10,6 +10,7 @@ const logger = require('../utils/logger');
 const { SANDI_DEFAULT_PERANGKAT } = require('../config/sandiDefault');
 const { invalidateRoleCache } = require('../middlewares/auth');
 const duaLangkah = require('../services/duaLangkah.service');
+const { hitungMenitKerja, ringkasPeriode, awalAmbil, sekarangWIB, perUser } = require('../services/menitKerja');
 
 // Mesin yang sama melayani dua kelompok: 'pegawai' (/api/absensi) dan
 // 'perangkat_desa' (/api/absensi-perangkat). Kelompok dipasang oleh routes.
@@ -525,6 +526,38 @@ function hitungRuntunSebelum(peta, tanggal) {
 
 /** Hari ini harus dialfakan bila sudah >= 2 hari kerja izin/sakit beruntun tanpa satu pun surat. */
 const harusAlfa = (runtun) => runtun.hari >= BATAS_HARI_TANPA_SURAT && !runtun.adaSurat;
+
+// ── Menit kerja (lihat services/menitKerja.js) ──────────────────────────────
+const tglUTC = (ymd) => new Date(`${ymd}T00:00:00.000Z`);
+const SELECT_MENIT = { id: true, user_id: true, tanggal: true, jam_masuk: true, jam_keluar: true };
+
+/**
+ * Tempelkan menit_kerja/tanpa_pulang/menit_berjalan ke catatan SATU user dan
+ * kembalikan totalnya. Catatan sesudah periode ikut diambil (sampai hari ini)
+ * karena lupa absen pulang dihitung sampai absen masuk berikutnya.
+ */
+async function tempelMenitKerja(userId, records) {
+  if (!records.length) return { menit_kerja: 0, menit_tanpa_pulang: 0 };
+  const dari = records.reduce((min, r) => (r.tanggal < min ? r.tanggal : min), records[0].tanggal);
+  const semua = await prisma.absensi_pegawai.findMany({
+    where: { user_id: BigInt(userId), tanggal: { gte: dari, lte: tglUTC(sekarangWIB().hariIni) } },
+    select: SELECT_MENIT,
+  });
+  const peta = hitungMenitKerja(semua);
+  let menit = 0;
+  let tanpa = 0;
+  for (const r of records) {
+    const h = peta.get(String(r.id));
+    r.menit_kerja = h ? h.menit : null;
+    r.tanpa_pulang = !!h?.tanpaPulang;
+    r.menit_berjalan = !!h?.berjalan;
+    if (h) {
+      menit += h.menit;
+      if (h.tanpaPulang) tanpa += h.menit;
+    }
+  }
+  return { menit_kerja: menit, menit_tanpa_pulang: tanpa };
+}
 
 /**
  * Convert UTC Date to WIB (UTC+7) components
@@ -1124,6 +1157,7 @@ const absensiController = {
         wfa: records.filter(r => r.status === 'wfa').length,
         total: records.length,
       };
+      Object.assign(summary, await tempelMenitKerja(userId, records));
 
       return res.json({ success: true, data: { records, summary, bulan: month, tahun: year } });
     } catch (error) {
@@ -1300,6 +1334,47 @@ const absensiController = {
     } catch (error) {
       console.error('[Absensi] Unggah surat error:', error);
       return res.status(500).json({ success: false, message: 'Gagal mengunggah surat', error: error.message });
+    }
+  },
+
+  /**
+   * Total menit kerja diri sendiri: hari ini, minggu ini, bulan ini, tahun ini.
+   * GET {base}/menit-kerja
+   */
+  async getMenitKerja(req, res) {
+    try {
+      const { hariIni } = sekarangWIB();
+      const rows = await prisma.absensi_pegawai.findMany({
+        where: { user_id: BigInt(req.user.id), tanggal: { gte: tglUTC(awalAmbil(hariIni)), lte: tglUTC(hariIni) } },
+        select: SELECT_MENIT,
+      });
+      return res.json({ success: true, data: ringkasPeriode(hitungMenitKerja(rows), hariIni) });
+    } catch (error) {
+      console.error('[Absensi] Menit kerja error:', error);
+      return res.status(500).json({ success: false, message: 'Gagal menghitung menit kerja' });
+    }
+  },
+
+  /**
+   * Admin/operator: total menit kerja per user (hari/minggu/bulan/tahun) relatif ke ?tanggal.
+   * GET {base}/admin/menit-kerja?tanggal=YYYY-MM-DD (+ desa_id/kecamatan_id untuk perangkat)
+   */
+  async getAdminMenitKerja(req, res) {
+    try {
+      const f = await filterAdmin(req, { wajib: true });
+      if (f.error) return res.status(400).json({ success: false, message: f.error });
+      const { hariIni } = sekarangWIB();
+      const q = String(req.query.tanggal || '');
+      const acuan = /^\d{4}-\d{2}-\d{2}$/.test(q) && q <= hariIni ? q : hariIni;
+      const rows = await prisma.absensi_pegawai.findMany({
+        where: { user: f.userWhere, tanggal: { gte: tglUTC(awalAmbil(acuan)), lte: tglUTC(hariIni) } },
+        select: SELECT_MENIT,
+      });
+      const perUserData = [...perUser(rows)].map(([user_id, rs]) => ({ user_id, ...ringkasPeriode(hitungMenitKerja(rs), acuan) }));
+      return res.json({ success: true, data: { acuan, per_user: perUserData } });
+    } catch (error) {
+      console.error('[Absensi] Admin menit kerja error:', error);
+      return res.status(500).json({ success: false, message: 'Gagal menghitung menit kerja' });
     }
   },
 
@@ -2429,6 +2504,25 @@ const absensiController = {
         };
       });
 
+      // Menit kerja per user dalam periode (lupa pulang berjalan sampai absen masuk berikutnya).
+      const menitRows = await prisma.absensi_pegawai.findMany({
+        where: { user: f.userWhere, tanggal: { gte: startDate, lte: tglUTC(sekarangWIB().hariIni) } },
+        select: SELECT_MENIT,
+      });
+      const menitPerUser = perUser(menitRows);
+      const [dariKey, sampaiKey] = [formatDateKey(startDate), formatDateKey(endDate)];
+      for (const p of pegawaiRekap) {
+        let menit = 0;
+        let tanpa = 0;
+        for (const h of hitungMenitKerja(menitPerUser.get(String(p.user.id)) || []).values()) {
+          if (h.tanggal < dariKey || h.tanggal > sampaiKey) continue;
+          menit += h.menit;
+          if (h.tanpaPulang) tanpa += h.menit;
+        }
+        p.summary.menit_kerja = menit;
+        p.summary.menit_tanpa_pulang = tanpa;
+      }
+
       // Global summary
       const globalSummary = {};
       allStatuses.forEach(s => { globalSummary[s] = records.filter(r => r.status === s).length; });
@@ -2567,6 +2661,7 @@ const absensiController = {
       records.forEach(r => { if (summary[r.status] !== undefined) summary[r.status]++; });
       summary.total = records.length;
       summary.telat = isNoTelatUser ? 0 : records.filter(r => r.telat_masuk_menit > 0).length;
+      Object.assign(summary, await tempelMenitKerja(userId, records));
 
       return res.json({
         success: true,
