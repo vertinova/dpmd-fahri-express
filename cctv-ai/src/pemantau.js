@@ -309,7 +309,7 @@ const jalan = async () => {
 				await segarkanWajah();
 				terakhirSegar = mulai;
 			}
-			const giliran = [...kamera.values()].filter((k) => k.aktif && !dihentikan.has(k.id) && (k.wajahAktif || k.jatuhAktif));
+			const giliran = [...kamera.values()].filter((k) => k.aktif && !dihentikan.has(k.id) && (k.wajahAktif || k.jatuhAktif) && !(k.tundaSampai > mulai));
 			// Bingkai diambil beberapa langkah di depan giliran analisis (go2rtc menunggu
 			// keyframe, jadi diambil bersamaan), bukan semua di awal putaran: bingkai kamera
 			// terakhir tidak lagi berumur satu putaran penuh saat dianalisis, sehingga kotak
@@ -324,7 +324,14 @@ const jalan = async () => {
 				const k = giliran[i];
 				const jpg = await bingkai.get(k.id);
 				try {
-					if (jpg instanceof Error) throw jpg;
+					if (jpg instanceof Error) {
+						// Tiap ambilan gagal = login RTSP baru ke NVR; tanpa jeda NVR dibanjiri
+						// ±6 login/detik lalu menolak semua RTSP (3 Des). Tunda 6 dtk → maks 5 mnt.
+						k.gagalBeruntun = (k.gagalBeruntun || 0) + 1;
+						k.tundaSampai = Date.now() + Math.min(300000, 3000 * 2 ** k.gagalBeruntun);
+						throw jpg;
+					}
+					k.gagalBeruntun = 0;
 					await prosesKamera(k, jpg);
 					k.galat = null;
 				} catch (err) {
