@@ -1,5 +1,6 @@
 const express = require('express');
 const absensiController = require('../controllers/absensi.controller');
+const lhkp = require('../controllers/lhkpPerangkat.controller');
 const attendanceAwardService = require('../services/attendanceAward.service');
 const { auth, checkAbsensiAdmin, requireSuperadmin } = require('../middlewares/auth');
 
@@ -40,6 +41,11 @@ if (perangkat) {
 router.post('/surat', ...swalayan, absensiController.unggahSurat);
 router.get('/cuti', ...swalayan, absensiController.daftarCutiSaya);
 router.post('/cuti', ...swalayan, absensiController.ajukanCuti);
+router.get('/lhkp', ...swalayan, lhkp.lhkpSaya);
+router.post('/lhkp/kegiatan', ...swalayan, lhkp.tambahKegiatan);
+router.put('/lhkp/kegiatan/:id', ...swalayan, lhkp.ubahKegiatan);
+router.delete('/lhkp/kegiatan/:id', ...swalayan, lhkp.hapusKegiatan);
+router.post('/lhkp/kirim', ...swalayan, lhkp.kirimLhkp);
 }
 router.get('/success-messages', ...swalayan, absensiController.getSuccessMessages);
 if (!perangkat) {
@@ -78,6 +84,11 @@ router.get('/admin/desa-tanpa-koordinat', auth, checkAbsensiAdmin, absensiContro
 router.post('/admin/reset-akun/:userId', auth, checkAbsensiAdmin, absensiController.resetAkunPerangkat);
 router.get('/admin/cuti', auth, checkAbsensiAdmin, absensiController.daftarCutiAdmin);
 router.post('/admin/cuti/:id/putuskan', auth, checkAbsensiAdmin, absensiController.putuskanCuti);
+router.get('/admin/lhkp', auth, checkAbsensiAdmin, lhkp.daftarAdmin);
+router.get('/admin/lhkp/semua', auth, checkAbsensiAdmin, lhkp.semuaAdmin);
+router.post('/admin/lhkp/teruskan', auth, checkAbsensiAdmin, lhkp.teruskanAdmin);
+router.get('/admin/lhkp/:id', auth, checkAbsensiAdmin, lhkp.detailAdmin);
+router.post('/admin/lhkp/:id/putuskan', auth, checkAbsensiAdmin, lhkp.putuskanAdmin);
 }
 
 // Titik lokasi khusus absen reguler — khusus superadmin.

@@ -289,10 +289,10 @@ const checkRole = (...roles) => {
 const RUTE_OPERATOR_DESA = new Set([
   '/admin/dashboard-hari-ini', '/admin/rekap-pegawai', '/admin/history/:userId',
   '/admin/rekap', '/admin/pegawai-absensi', '/admin/presensi-kosong', '/admin/settings', '/admin/menit-kerja',
-  '/admin/cuti',
+  '/admin/cuti', '/admin/lhkp', '/admin/lhkp/semua', '/admin/lhkp/:id',
 ]);
-// Satu-satunya aksi tulis operator desa: memutus pengajuan cuti perangkat desanya.
-const RUTE_OPERATOR_DESA_TULIS = new Set(['/admin/cuti/:id/putuskan']);
+// Satu-satunya aksi tulis operator desa: memutus pengajuan cuti dan memeriksa/meneruskan LHKP perangkat desanya.
+const RUTE_OPERATOR_DESA_TULIS = new Set(['/admin/cuti/:id/putuskan', '/admin/lhkp/:id/putuskan', '/admin/lhkp/teruskan']);
 
 const checkAbsensiAdmin = async (req, res, next) => {
   if (!req.user) {

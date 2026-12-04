@@ -3141,3 +3141,6 @@ const absensiController = {
 };
 
 module.exports = absensiController;
+
+// Dipakai controller LHKP perangkat (cakupan desa operator & bentuk user perangkat).
+module.exports.bantuPerangkat = { filterAdmin, sasaranSesuai, ambilUserPD };
