@@ -93,6 +93,7 @@ router.post('/users', bidangAkunDesaController.createUser);
 router.put('/users/:id', bidangAkunDesaController.updateUser);
 router.put('/users/:id/permissions', bidangAkunDesaController.updatePermissions);
 router.patch('/users/:id/status', bidangAkunDesaController.setStatus);
+router.post('/users/:id/reset-2fa', bidangAkunDesaController.resetDuaLangkah);
 
 // Akun kecamatan. Akun UTAMA (satu per kecamatan, dibuat superadmin): staf
 // bidang hanya boleh melihat sandi dan menyetel ulang. Akun OPERATOR kecamatan:

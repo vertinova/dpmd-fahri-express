@@ -38,6 +38,8 @@ const { invalidateKecamatanAkses } = require('../middlewares/kecamatanPermission
 const { periksaTemplate, susunEmail, TEMPLATE_BAWAAN, TOKEN_TEMPLATE } = require('../config/templateAkunDesa');
 const { invalidateDesaPermissions } = require('../middlewares/desaPermission');
 const ActivityLogger = require('../utils/activityLogger');
+const { invalidateRoleCache } = require('../middlewares/auth');
+const duaLangkah = require('../services/duaLangkah.service');
 
 const LOG_MODULE = 'manajemen_akun_desa';
 
@@ -639,8 +641,17 @@ class BidangAkunDesaController {
         take: 300,
       });
 
-      const petaDesa = await muatPetaDesa(users);
-      res.json({ success: true, data: users.map((u) => serializeUser(u, allowed, petaDesa)) });
+      const [petaDesa, totp] = await Promise.all([
+        muatPetaDesa(users),
+        users.length
+          ? prisma.user_totp.findMany({ where: { user_id: { in: users.map((u) => u.id) }, aktif_at: { not: null } }, select: { user_id: true } })
+          : [],
+      ]);
+      const ada2fa = new Set(totp.map((t) => String(t.user_id)));
+      res.json({
+        success: true,
+        data: users.map((u) => ({ ...serializeUser(u, allowed, petaDesa), dua_langkah_aktif: ada2fa.has(String(u.id)) })),
+      });
     } catch (error) {
       logger.error('Gagal memuat daftar akun desa:', error);
       res.status(500).json({ success: false, message: 'Gagal memuat daftar akun' });
@@ -1246,6 +1257,8 @@ class BidangAkunDesaController {
       });
 
       invalidateDesaPermissions(target.id);
+      // Tanpa ini token lama akun nonaktif masih diterima sampai cache peran kedaluwarsa.
+      invalidateRoleCache(target.id);
 
       logAksi(req, {
         action: 'update',
@@ -1263,6 +1276,38 @@ class BidangAkunDesaController {
     } catch (error) {
       logger.error('Gagal mengubah status akun desa:', error);
       res.status(500).json({ success: false, message: 'Gagal mengubah status akun' });
+    }
+  }
+
+  /**
+   * Operator ganti/hilang HP: hapus 2FA-nya agar Google Authenticator dipasang
+   * ulang saat login berikutnya. POST /users/:id/reset-2fa
+   *
+   * Hanya untuk akun yang memegang fitur bidang ini, supaya staf Pemdes tidak
+   * bisa membuka 2FA operator yang murni milik bidang lain.
+   */
+  async resetDuaLangkah(req, res) {
+    try {
+      // Fitur INTI, bukan seluruh yang boleh diberikan: 'pesan' dipegang hampir semua akun desa.
+      const inti = getCorePermissionKeys(req.user, req.modulAkunDesa);
+      const target = await findAkunDesa(req.params.id);
+      if (!target) return notFound(res, 'Akun operasional desa tidak ditemukan');
+      const izin = (target.desa_user_permissions || []).map((p) => p.permission_key);
+      if (!izin.some((k) => inti.includes(k))) {
+        return res.status(403).json({ success: false, message: 'Akun ini tidak memegang fitur bidang Anda' });
+      }
+
+      await duaLangkah.reset(target.id);
+
+      logAksi(req, {
+        action: 'update',
+        target,
+        description: `${req.user.name} (DPMD) mereset 2FA akun desa "${target.name}" (${target.email})`,
+      });
+      res.json({ success: true, message: '2FA direset. Operator memasang ulang Google Authenticator saat login berikutnya.' });
+    } catch (error) {
+      logger.error('Gagal mereset 2FA akun desa:', error);
+      res.status(500).json({ success: false, message: 'Gagal mereset 2FA' });
     }
   }
 
