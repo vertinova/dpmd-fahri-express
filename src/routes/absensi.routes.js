@@ -36,7 +36,11 @@ router.post('/clock-in', ...swalayan, absensiController.clockIn);
 router.post('/clock-out', ...swalayan, absensiController.clockOut);
 router.post('/izin', ...swalayan, absensiController.submitIzin);
 router.post('/register-device', ...swalayan, absensiController.registerDevice);
-if (perangkat) router.post('/surat', ...swalayan, absensiController.unggahSurat);
+if (perangkat) {
+router.post('/surat', ...swalayan, absensiController.unggahSurat);
+router.get('/cuti', ...swalayan, absensiController.daftarCutiSaya);
+router.post('/cuti', ...swalayan, absensiController.ajukanCuti);
+}
 router.get('/success-messages', ...swalayan, absensiController.getSuccessMessages);
 if (!perangkat) {
 router.delete('/remove-device', auth, absensiController.removeDevice);
@@ -72,6 +76,8 @@ router.put('/admin/settings', auth, checkAbsensiAdmin, absensiController.updateS
 if (perangkat) {
 router.get('/admin/desa-tanpa-koordinat', auth, checkAbsensiAdmin, absensiController.getDesaTanpaKoordinat);
 router.post('/admin/reset-akun/:userId', auth, checkAbsensiAdmin, absensiController.resetAkunPerangkat);
+router.get('/admin/cuti', auth, checkAbsensiAdmin, absensiController.daftarCutiAdmin);
+router.post('/admin/cuti/:id/putuskan', auth, checkAbsensiAdmin, absensiController.putuskanCuti);
 }
 
 // Titik lokasi khusus absen reguler — khusus superadmin.

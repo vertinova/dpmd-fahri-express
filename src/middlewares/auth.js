@@ -289,7 +289,10 @@ const checkRole = (...roles) => {
 const RUTE_OPERATOR_DESA = new Set([
   '/admin/dashboard-hari-ini', '/admin/rekap-pegawai', '/admin/history/:userId',
   '/admin/rekap', '/admin/pegawai-absensi', '/admin/presensi-kosong', '/admin/settings', '/admin/menit-kerja',
+  '/admin/cuti',
 ]);
+// Satu-satunya aksi tulis operator desa: memutus pengajuan cuti perangkat desanya.
+const RUTE_OPERATOR_DESA_TULIS = new Set(['/admin/cuti/:id/putuskan']);
 
 const checkAbsensiAdmin = async (req, res, next) => {
   if (!req.user) {
@@ -300,9 +303,10 @@ const checkAbsensiAdmin = async (req, res, next) => {
   if (req.kelompokAbsensi === 'perangkat_desa') {
     const bolehKelola = ['superadmin', 'sekretaris_dinas'].includes(req.user.role) || Number(req.user.bidang_id) === 6;
     if (bolehKelola) return next();
-    // Operator Aparatur Desa = admin presensi perangkat desanya sendiri, HANYA BACA.
-    // Cakupan desa dipaksa di filterAdmin/sasaranSesuai lewat req.operatorDesa.
-    if (req.user.role === 'desa' && req.user.desa_id && req.method === 'GET' && RUTE_OPERATOR_DESA.has(req.route?.path)) {
+    // Operator Aparatur Desa = admin presensi perangkat desanya sendiri: hanya baca,
+    // kecuali memutus pengajuan cuti. Cakupan desa dipaksa di filterAdmin/sasaranSesuai lewat req.operatorDesa.
+    const ruteOperator = (req.method === 'GET' ? RUTE_OPERATOR_DESA : RUTE_OPERATOR_DESA_TULIS).has(req.route?.path);
+    if (req.user.role === 'desa' && req.user.desa_id && ruteOperator) {
       const { getDesaPermissions } = require('./desaPermission');
       if ((await getDesaPermissions(req.user.id)).includes('aparatur-desa')) {
         req.operatorDesa = true;

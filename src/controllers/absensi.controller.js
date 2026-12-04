@@ -11,6 +11,7 @@ const { SANDI_DEFAULT_PERANGKAT } = require('../config/sandiDefault');
 const { invalidateRoleCache } = require('../middlewares/auth');
 const duaLangkah = require('../services/duaLangkah.service');
 const { hitungMenitKerja, ringkasPeriode, awalAmbil, sekarangWIB, perUser } = require('../services/menitKerja');
+const { kueri, jalankan, galatUnik, BatalTrx } = require('../config/sqlMentah');
 
 // Mesin yang sama melayani dua kelompok: 'pegawai' (/api/absensi) dan
 // 'perangkat_desa' (/api/absensi-perangkat). Kelompok dipasang oleh routes.
@@ -526,6 +527,63 @@ function hitungRuntunSebelum(peta, tanggal) {
 
 /** Hari ini harus dialfakan bila sudah >= 2 hari kerja izin/sakit beruntun tanpa satu pun surat. */
 const harusAlfa = (runtun) => runtun.hari >= BATAS_HARI_TANPA_SURAT && !runtun.adaSurat;
+
+// ── Pengajuan cuti perangkat desa ───────────────────────────────────────────
+// Cuti diajukan sebagai rentang tanggal dan menunggu persetujuan operator desa
+// (izin Aparatur Desa). Absensi baru ditulis saat disetujui, jadi selama menunggu
+// perangkat tetap wajib presensi.
+const CUTI_MAKS_HARI = 92;
+const CUTI_MAKS_MAJU_HARI = 365;
+const SELECT_CUTI = `SELECT "id", "user_id", TO_CHAR("tanggal_mulai", 'YYYY-MM-DD') AS "tanggal_mulai",
+  TO_CHAR("tanggal_selesai", 'YYYY-MM-DD') AS "tanggal_selesai", "alasan", "surat", "status", "alasan_tolak",
+  "hari_dicatat", "diputus_at", "created_at" FROM "pengajuan_cuti_perangkat"`;
+
+const tanggalSah = (s) => /^\d{4}-\d{2}-\d{2}$/.test(String(s || '')) && !Number.isNaN(+tglUTC(s)) && kunciTanggal(tglUTC(s)) === s;
+
+/** Hari kerja (YYYY-MM-DD) dari mulai sampai selesai, tanpa Sabtu, Minggu, dan tanggal merah. */
+function hariKerjaRentang(mulai, selesai) {
+  const hasil = [];
+  for (const d = tglUTC(mulai); kunciTanggal(d) <= selesai; d.setUTCDate(d.getUTCDate() + 1)) {
+    if (!checkHoliday(d).isHoliday) hasil.push(kunciTanggal(d));
+  }
+  return hasil;
+}
+const denganHariKerja = (p) => ({ ...p, hari_kerja: hariKerjaRentang(p.tanggal_mulai, p.tanggal_selesai).length });
+const rentangTeks = (p) => (p.tanggal_mulai === p.tanggal_selesai ? p.tanggal_mulai : `${p.tanggal_mulai} s.d. ${p.tanggal_selesai}`);
+
+/** Push + lonceng ke operator desa (izin aparatur-desa) dari desa si perangkat. Galat ditelan pemanggil. */
+async function kabariOperatorCuti(userId, pengajuan) {
+  const u = await prisma.users.findUnique({ where: { id: BigInt(userId) }, select: SELECT_USER_PD });
+  if (!u?.desa_id) return;
+  const { getDesaPermissions } = require('../middlewares/desaPermission');
+  const operator = await prisma.users.findMany({ where: { role: 'desa', desa_id: u.desa_id, is_active: true }, select: { id: true } });
+  const penerima = [];
+  for (const o of operator) {
+    if ((await getDesaPermissions(o.id)).includes('aparatur-desa')) penerima.push(Number(o.id));
+  }
+  if (!penerima.length) return;
+  const payload = {
+    title: 'Pengajuan cuti perangkat desa',
+    body: `${u.aparatur_desa?.nama_lengkap || u.name} mengajukan cuti ${rentangTeks(pengajuan)}. Mohon diperiksa.`,
+    icon: '/logo-192.png', badge: '/logo-96.png', tag: 'cuti_perangkat',
+    data: { type: 'cuti_perangkat', url: '/desa/presensi-perangkat' },
+  };
+  await PushNotificationService.storeNotifications(penerima, payload);
+  await PushNotificationService.sendToMultipleUsers(penerima, payload);
+}
+
+/** Push ke perangkat desa saat pengajuannya diputus. Galat ditelan pemanggil. */
+async function kabariPerangkatCuti(pengajuan, pesan) {
+  const disetujui = pengajuan.status === 'disetujui';
+  const payload = {
+    title: disetujui ? 'Cuti disetujui' : 'Cuti ditolak',
+    body: `Cuti ${rentangTeks(pengajuan)}: ${pesan}`,
+    icon: '/logo-192.png', badge: '/logo-96.png', tag: 'cuti_perangkat',
+    data: { type: 'cuti_perangkat', url: '/presensi-desa' },
+  };
+  await PushNotificationService.storeNotifications([pengajuan.user_id], payload);
+  await PushNotificationService.sendToUser(Number(pengajuan.user_id), payload);
+}
 
 // ── Menit kerja (lihat services/menitKerja.js) ──────────────────────────────
 const tglUTC = (ymd) => new Date(`${ymd}T00:00:00.000Z`);
@@ -1187,6 +1245,10 @@ const absensiController = {
       if (pd && !['izin', 'sakit', 'cuti'].includes(status)) {
         return res.status(400).json({ success: false, message: 'Perangkat desa tidak memiliki WFH/WFA. Pilih Izin, Sakit, atau Cuti.' });
       }
+      // Cuti perangkat lewat pengajuan berentang (POST /cuti) yang disetujui operator desa.
+      if (pd && status === 'cuti') {
+        return res.status(400).json({ success: false, message: 'Cuti kini diajukan dengan rentang tanggal dan perlu persetujuan operator desa. Muat ulang aplikasi, lalu pilih Cuti lagi.' });
+      }
 
       // Fix timezone: gunakan UTC date untuk konsistensi
       const t = new Date(tanggal);
@@ -1266,6 +1328,185 @@ const absensiController = {
     } catch (error) {
       console.error('[Absensi] Submit izin error:', error);
       return res.status(500).json({ success: false, message: 'Gagal submit izin', error: error.message });
+    }
+  },
+
+  /**
+   * Perangkat desa: pengajuan cuti miliknya, terbaru dulu.
+   * GET /api/absensi-perangkat/cuti
+   */
+  async daftarCutiSaya(req, res) {
+    try {
+      const rows = await kueri(`${SELECT_CUTI} WHERE "user_id" = ? ORDER BY "id" DESC LIMIT 20`, [String(req.user.id)]);
+      return res.json({ success: true, data: rows.map(denganHariKerja) });
+    } catch (error) {
+      logger.error('[Absensi] Daftar cuti error:', error);
+      return res.status(500).json({ success: false, message: 'Gagal memuat pengajuan cuti' });
+    }
+  },
+
+  /**
+   * Perangkat desa: ajukan cuti untuk rentang tanggal; menunggu persetujuan operator desa.
+   * POST /api/absensi-perangkat/cuti  Body: { tanggal_mulai, tanggal_selesai, alasan, surat? }
+   */
+  async ajukanCuti(req, res) {
+    try {
+      const userId = String(req.user.id);
+      const { tanggal_mulai: mulai, tanggal_selesai: selesai } = req.body;
+      const alasan = String(req.body.alasan || '').trim();
+      const tolak = (message) => res.status(400).json({ success: false, message });
+
+      if (!tanggalSah(mulai) || !tanggalSah(selesai)) return tolak('Tanggal mulai dan tanggal selesai wajib diisi dengan benar.');
+      if (!alasan) return tolak('Alasan cuti wajib diisi.');
+      if (alasan.length > 500) return tolak('Alasan cuti maksimal 500 karakter.');
+      const hariIni = getWIB().dateString;
+      if (mulai < hariIni) return tolak('Cuti tidak bisa diajukan untuk tanggal yang sudah lewat.');
+      if (selesai < mulai) return tolak('Tanggal selesai tidak boleh sebelum tanggal mulai.');
+      const sehari = 24 * 60 * 60 * 1000;
+      if ((tglUTC(selesai) - tglUTC(mulai)) / sehari + 1 > CUTI_MAKS_HARI) return tolak(`Rentang cuti maksimal ${CUTI_MAKS_HARI} hari.`);
+      if ((tglUTC(mulai) - tglUTC(hariIni)) / sehari > CUTI_MAKS_MAJU_HARI) return tolak('Cuti paling jauh diajukan setahun ke depan.');
+      if (!hariKerjaRentang(mulai, selesai).length) return tolak('Rentang itu tidak berisi hari kerja (hanya Sabtu, Minggu, atau tanggal merah).');
+
+      const [tumpang] = await kueri(
+        `${SELECT_CUTI} WHERE "user_id" = ? AND "status" IN ('menunggu', 'disetujui') AND "tanggal_mulai" <= ? AND "tanggal_selesai" >= ? LIMIT 1`,
+        [userId, selesai, mulai],
+      );
+      if (tumpang) {
+        return tolak(`Rentang ini bertumpuk dengan pengajuan cuti ${rentangTeks(tumpang)} yang ${tumpang.status === 'menunggu' ? 'masih menunggu persetujuan' : 'sudah disetujui'}.`);
+      }
+
+      let surat = null;
+      if (req.body.surat) {
+        try {
+          surat = simpanSurat(req.body.surat, userId);
+        } catch (err) {
+          if (err instanceof GalatSurat) return tolak(err.message);
+          throw err;
+        }
+      }
+
+      const [baru] = await kueri(
+        `INSERT INTO "pengajuan_cuti_perangkat" ("user_id", "tanggal_mulai", "tanggal_selesai", "alasan", "surat") VALUES (?, ?, ?, ?, ?) RETURNING "id"`,
+        [userId, mulai, selesai, alasan, surat],
+      );
+      const [data] = await kueri(`${SELECT_CUTI} WHERE "id" = ?`, [baru.id]);
+      kabariOperatorCuti(userId, data).catch((e) => logger.warn('[Absensi] Notifikasi cuti ke operator gagal:', e));
+
+      return res.status(201).json({
+        success: true,
+        message: 'Pengajuan cuti terkirim dan menunggu persetujuan operator desa. Sampai disetujui, tetap lakukan presensi seperti biasa.',
+        data: denganHariKerja(data),
+      });
+    } catch (error) {
+      logger.error('[Absensi] Ajukan cuti error:', error);
+      return res.status(500).json({ success: false, message: 'Gagal mengajukan cuti' });
+    }
+  },
+
+  /**
+   * Admin/operator desa: pengajuan cuti perangkat dalam cakupannya, yang menunggu di atas.
+   * GET /api/absensi-perangkat/admin/cuti?status=menunggu|semua
+   */
+  async daftarCutiAdmin(req, res) {
+    try {
+      const { userWhere, error } = await filterAdmin(req);
+      if (error) return res.status(400).json({ success: false, message: error });
+      const users = await prisma.users.findMany({ where: userWhere, select: { id: true } });
+      if (!users.length) return res.json({ success: true, data: [], meta: { menunggu: 0 } });
+
+      const ids = users.map((u) => String(u.id));
+      const tanda = ids.map(() => '?').join(', ');
+      const saringStatus = req.query.status === 'menunggu' ? ` AND "status" = 'menunggu'` : '';
+      const [rows, [{ jumlah }]] = await Promise.all([
+        kueri(`${SELECT_CUTI} WHERE "user_id" IN (${tanda})${saringStatus} ORDER BY ("status" = 'menunggu') DESC, "id" DESC LIMIT 100`, ids),
+        kueri(`SELECT COUNT(*) AS "jumlah" FROM "pengajuan_cuti_perangkat" WHERE "status" = 'menunggu' AND "user_id" IN (${tanda})`, ids),
+      ]);
+
+      const idPemilik = [...new Set(rows.map((r) => String(r.user_id)))].map(BigInt);
+      const pemilik = idPemilik.length ? await ambilUserPD({ id: { in: idPemilik } }) : [];
+      const petaUser = new Map(pemilik.map((u) => [String(u.id), { id: u.id, name: u.name, avatar: u.avatar, pegawai: u.pegawai, desa: u.desa }]));
+      return res.json({
+        success: true,
+        data: rows.map((r) => ({ ...denganHariKerja(r), user: petaUser.get(String(r.user_id)) || null })),
+        meta: { menunggu: Number(jumlah) },
+      });
+    } catch (error) {
+      logger.error('[Absensi] Daftar cuti admin error:', error);
+      return res.status(500).json({ success: false, message: 'Gagal memuat pengajuan cuti' });
+    }
+  },
+
+  /**
+   * Admin/operator desa: setujui atau tolak pengajuan cuti. Disetujui = setiap hari kerja
+   * di rentang itu ditulis 'cuti'; hari yang sudah ada absen masuknya tidak ditimpa.
+   * POST /api/absensi-perangkat/admin/cuti/:id/putuskan  Body: { keputusan: 'setujui'|'tolak', alasan_tolak? }
+   */
+  async putuskanCuti(req, res) {
+    try {
+      const id = String(req.params.id || '');
+      const { keputusan } = req.body;
+      const alasanTolak = String(req.body.alasan_tolak || '').trim();
+      if (!/^\d+$/.test(id)) return res.status(400).json({ success: false, message: 'ID pengajuan tidak valid' });
+      if (!['setujui', 'tolak'].includes(keputusan)) return res.status(400).json({ success: false, message: 'Keputusan harus setujui atau tolak' });
+      if (keputusan === 'tolak' && !alasanTolak) return res.status(400).json({ success: false, message: 'Alasan penolakan wajib diisi' });
+      if (alasanTolak.length > 500) return res.status(400).json({ success: false, message: 'Alasan penolakan maksimal 500 karakter' });
+
+      const [p] = await kueri(`${SELECT_CUTI} WHERE "id" = ?`, [id]);
+      if (!p || !(await sasaranSesuai(req, p.user_id))) {
+        return res.status(404).json({ success: false, message: 'Pengajuan cuti tidak ditemukan' });
+      }
+      const sudahDiputus = { success: false, message: 'Pengajuan ini sudah diputus. Muat ulang daftar.' };
+      if (p.status !== 'menunggu') return res.status(409).json(sudahDiputus);
+      const oleh = String(req.user.id);
+
+      let pesan;
+      if (keputusan === 'tolak') {
+        const n = await jalankan(
+          `UPDATE "pengajuan_cuti_perangkat" SET "status" = 'ditolak', "alasan_tolak" = ?, "diputus_oleh" = ?, "diputus_at" = CURRENT_TIMESTAMP(0), "updated_at" = CURRENT_TIMESTAMP(0) WHERE "id" = ? AND "status" = 'menunggu'`,
+          [alasanTolak, oleh, id],
+        );
+        if (!n) return res.status(409).json(sudahDiputus);
+        pesan = `Ditolak: ${alasanTolak}`;
+      } else {
+        const hari = hariKerjaRentang(p.tanggal_mulai, p.tanggal_selesai);
+        const userId = BigInt(p.user_id);
+        const dicatat = await prisma.$transaction(async (tx) => {
+          // Klaim atomik: dua operator yang menekan bersamaan tidak menulis dua kali.
+          const klaim = await jalankan(
+            `UPDATE "pengajuan_cuti_perangkat" SET "status" = 'disetujui', "diputus_oleh" = ?, "diputus_at" = CURRENT_TIMESTAMP(0), "updated_at" = CURRENT_TIMESTAMP(0) WHERE "id" = ? AND "status" = 'menunggu'`,
+            [oleh, id], tx,
+          );
+          if (!klaim) throw new BatalTrx(409, sudahDiputus);
+          let n = 0;
+          for (const ymd of hari) {
+            const tanggal = tglUTC(ymd);
+            const ada = await tx.absensi_pegawai.findUnique({ where: { user_id_tanggal: { user_id: userId, tanggal } } });
+            if (ada?.jam_masuk) continue;
+            const data = { status: 'cuti', keterangan: p.alasan, surat_izin: p.surat || ada?.surat_izin || null, status_pengajuan: null, updated_at: new Date() };
+            if (ada) await tx.absensi_pegawai.update({ where: { id: ada.id }, data });
+            else await tx.absensi_pegawai.create({ data: { user_id: userId, tanggal, ...data, created_at: new Date() } });
+            n += 1;
+          }
+          await jalankan('UPDATE "pengajuan_cuti_perangkat" SET "hari_dicatat" = ? WHERE "id" = ?', [n, id], tx);
+          return n;
+        }, { timeout: 30000 });
+        const dilewati = hari.length - dicatat;
+        pesan = `${dicatat} hari kerja dicatat Cuti.${dilewati ? ` ${dilewati} hari dilewati karena sudah ada absen masuk.` : ''}`;
+      }
+
+      const [data] = await kueri(`${SELECT_CUTI} WHERE "id" = ?`, [id]);
+      kabariPerangkatCuti(data, pesan).catch((e) => logger.warn('[Absensi] Notifikasi cuti ke perangkat gagal:', e));
+      return res.json({
+        success: true,
+        message: keputusan === 'tolak' ? 'Pengajuan cuti ditolak.' : `Cuti disetujui. ${pesan}`,
+        data: denganHariKerja(data),
+      });
+    } catch (error) {
+      if (error instanceof BatalTrx) return res.status(error.status).json(error.body);
+      // Absen masuk yang masuk bersamaan membuat baris yang sama; ulangi akan melewatinya.
+      if (galatUnik(error)) return res.status(409).json({ success: false, message: 'Ada presensi yang tercatat bersamaan. Coba setujui sekali lagi.' });
+      logger.error('[Absensi] Putuskan cuti error:', error);
+      return res.status(500).json({ success: false, message: 'Gagal memutus pengajuan cuti' });
     }
   },
 
