@@ -396,10 +396,11 @@ Bila pesan "NIPD belum diterbitkan" muncul saat presensi, berarti verifikasi bel
 <!-- sumber: be/src/utils/aparaturNipd.js; be/src/controllers/aparatur-desa.controller.js; fe/src/components/desa/PeringatanVerifikasiDitolak.jsx -->
 
 ## Presensi perangkat desa: cara login dengan NIPD dan memasang aplikasi (PWA)
-Kata kunci: presensi perangkat desa, absen kades, absen perangkat, login nipd, pwa, pasang aplikasi, install aplikasi dpmd, absen di hp, tambah ke layar utama
+Kata kunci: presensi perangkat desa, absen kades, absen perangkat, login nipd, pwa, pasang aplikasi, install aplikasi dpmd, absen di hp, tambah ke layar utama, absensi, absensi online, iphone, ios, apple, app store, appstore, play store, safari, tidak bisa instal, tidak otomatis terinstal
 Untuk: desa
 Tautan: /presensi-desa
 Presensi perangkat desa hanya lewat aplikasi (PWA) di HP, tidak bisa lewat laptop/PC.
+Aplikasi ini TIDAK diunduh dari Play Store atau App Store: dipasang langsung dari peramban, jadi bisa di Android maupun iPhone. Di iPhone tidak muncul tombol "Install" otomatis; pasang manual lewat Safari (langkah 2).
 1. Buka alamat dpmd.bogorkab.go.id di HP (Chrome untuk Android, Safari untuk iPhone). Di laptop, halaman menampilkan QR untuk dipindai dengan HP.
 2. Pasang aplikasi: Android tekan "Install" atau menu Instal aplikasi/Tambahkan ke layar utama; iPhone tekan Bagikan lalu "Tambah ke Layar Utama".
 3. Buka aplikasi DPMD dari layar utama, masuk dengan NIPD dan sandi, lalu kode 2FA.
