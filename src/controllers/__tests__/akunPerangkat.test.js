@@ -35,10 +35,19 @@ const baris = (id, users) => ({ id, nama_lengkap: `Nama ${id}`, jabatan: 'Kaur',
 beforeEach(() => jest.clearAllMocks());
 
 describe('daftar', () => {
-  it('menolak tanpa cakupan wilayah atau kata kunci', async () => {
+  it('tanpa cakupan wilayah atau kata kunci: hanya yang sudah punya akun', async () => {
+    mockPrisma.aparatur_desa.findMany.mockResolvedValue([baris(1n, { id: 9n, is_active: true, device_id: 'hp' })]);
+    mockPrisma.user_totp.findMany.mockResolvedValue([]);
     const res = await panggil(ctl.daftar, { query: { q: 'ab' } });
-    expect(res.statusCode).toBe(400);
-    expect(mockPrisma.aparatur_desa.findMany).not.toHaveBeenCalled();
+    expect(res.statusCode).toBe(200);
+    expect(mockPrisma.aparatur_desa.findMany.mock.calls[0][0].where.users).toEqual({ isNot: null });
+    expect(res.body.data).toHaveLength(1);
+  });
+
+  it('dengan kecamatan: yang belum aktivasi ikut tampil', async () => {
+    mockPrisma.aparatur_desa.findMany.mockResolvedValue([]);
+    await panggil(ctl.daftar, { query: { kecamatan_id: '2' } });
+    expect(mockPrisma.aparatur_desa.findMany.mock.calls[0][0].where.users).toBeUndefined();
   });
 
   it('menandai belum aktivasi, belum 2FA, aktif, dan nonaktif', async () => {

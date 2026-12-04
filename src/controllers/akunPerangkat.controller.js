@@ -62,18 +62,17 @@ const cariAkun = async (userId) => {
 module.exports = {
   /**
    * GET /api/pemdes/akun-perangkat?kecamatan_id=&desa_id=&q=
-   * Wajib salah satu: desa, kecamatan, atau kata kunci >= 3 huruf (nama/NIPD).
+   * Tanpa desa/kecamatan/kata kunci (>= 3 huruf): hanya yang SUDAH punya akun,
+   * karena seluruh aparatur berhak login terlalu banyak untuk satu halaman.
    */
   async daftar(req, res) {
     try {
       const desaId = idBesar(req.query.desa_id);
       const kecamatanId = idBesar(req.query.kecamatan_id);
       const q = String(req.query.q || '').trim();
-      if (!desaId && !kecamatanId && q.length < 3) {
-        return res.status(400).json({ success: false, message: 'Pilih kecamatan/desa atau ketik minimal 3 huruf nama/NIPD' });
-      }
 
       const where = { ...SYARAT_LOGIN };
+      if (!desaId && !kecamatanId && q.length < 3) where.users = { isNot: null };
       if (desaId) where.desa_id = desaId;
       else if (kecamatanId) where.desas = { kecamatan_id: kecamatanId };
       if (q.length >= 3) where.OR = [{ nama_lengkap: { contains: q } }, { nipd: { startsWith: q.replace(/\D/g, '') || q } }];
