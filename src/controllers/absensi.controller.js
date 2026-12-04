@@ -1,6 +1,7 @@
 const prisma = require('../config/prisma');
 const path = require('path');
 const fs = require('fs');
+const crypto = require('crypto');
 const PushNotificationService = require('../services/pushNotificationService');
 const attendanceAwardService = require('../services/attendanceAward.service');
 const { getHolidayReason } = require('../services/holidayCache.service');
@@ -91,7 +92,8 @@ async function ambilDataPD(where, userWhere) {
  */
 async function filterAdmin(req, { wajib = false } = {}) {
   if (!adalahPerangkat(req)) return { userWhere: { role: { not: 'perangkat_desa' } } };
-  const { desa_id, kecamatan_id } = req.query;
+  // Operator desa selalu terkunci ke desanya sendiri, apa pun query-nya.
+  const { desa_id, kecamatan_id } = req.operatorDesa ? { desa_id: String(req.user.desa_id) } : req.query;
   if (wajib && !desa_id && !kecamatan_id) return { error: 'Pilih kecamatan atau desa' };
   if ((desa_id && !/^\d+$/.test(desa_id)) || (kecamatan_id && !/^\d+$/.test(kecamatan_id))) {
     return { error: 'Filter kecamatan/desa tidak valid' };
@@ -108,7 +110,8 @@ async function filterAdmin(req, { wajib = false } = {}) {
 
 /** Apakah user sasaran termasuk kelompok yang sedang dikelola. */
 async function sasaranSesuai(req, userId) {
-  const u = await prisma.users.findUnique({ where: { id: BigInt(userId) }, select: { role: true } });
+  const u = await prisma.users.findUnique({ where: { id: BigInt(userId) }, select: { role: true, desa_id: true } });
+  if (req.operatorDesa && String(u?.desa_id) !== String(req.user.desa_id)) return false;
   return !!u && (u.role === 'perangkat_desa') === adalahPerangkat(req);
 }
 
@@ -169,7 +172,7 @@ async function siapkanPerangkat(userId, radius) {
         body: {
           success: false,
           code: 'KANTOR_TANPA_KOORDINAT',
-          message: 'Koordinat kantor desa belum diisi. Minta operator desa mengisi titik kantor di Profil Desa.',
+          message: 'Lokasi kantor desa belum diatur. Minta operator Aparatur Desa di desa Anda mengatur lokasi kantor desa terlebih dahulu.',
         },
       },
     };
@@ -440,6 +443,84 @@ function saveBase64Photo(base64Data, userId, type) {
 
   return `uploads/absensi/${filename}`;
 }
+
+// ── Surat izin/sakit perangkat desa ─────────────────────────────────────────
+// Aturan Bidang Pemdes: izin/sakit lebih dari 2 hari kerja berturut-turut
+// tanpa surat dicatat ALFA mulai hari ke-3. Satu surat di mana pun dalam
+// runtun itu menutup seluruh runtun (satu surat dokter untuk beberapa hari).
+// Hari yang dialfakan menyimpan status aslinya di `status_pengajuan`, supaya
+// pulih saat surat diunggah belakangan.
+const STATUS_BUTUH_SURAT = ['izin', 'sakit'];
+const BATAS_HARI_TANPA_SURAT = 2;
+const RENTANG_RUNTUN_HARI = 31;
+const SURAT_MAKS_BYTE = 3 * 1024 * 1024;
+const JENIS_SURAT = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'application/pdf': 'pdf' };
+
+class GalatSurat extends Error {}
+
+/** Simpan surat (data URL base64). Isi berkas dicocokkan, tipe dari klien tidak dipercaya. */
+function simpanSurat(dataUrl, userId) {
+  const cocok = /^data:([\w/+.-]+);base64,([\s\S]+)$/.exec(String(dataUrl || ''));
+  const ext = cocok && JENIS_SURAT[cocok[1]];
+  if (!ext) throw new GalatSurat('Surat harus berupa foto (JPG/PNG/WEBP) atau PDF.');
+  const buffer = Buffer.from(cocok[2], 'base64');
+  if (!buffer.length || buffer.length > SURAT_MAKS_BYTE) throw new GalatSurat('Ukuran surat maksimal 3 MB.');
+  const tanda = {
+    jpg: buffer[0] === 0xff && buffer[1] === 0xd8,
+    png: buffer.toString('hex', 0, 4) === '89504e47',
+    webp: buffer.toString('ascii', 0, 4) === 'RIFF' && buffer.toString('ascii', 8, 12) === 'WEBP',
+    pdf: buffer.toString('ascii', 0, 5) === '%PDF-',
+  }[ext];
+  if (!tanda) throw new GalatSurat('Isi berkas surat tidak sesuai jenisnya.');
+
+  const dir = path.join(__dirname, '../../storage/uploads/absensi/surat');
+  fs.mkdirSync(dir, { recursive: true });
+  // Nama acak: folder uploads tersaji publik dan surat sakit adalah data pribadi.
+  const nama = `${userId}_${crypto.randomBytes(16).toString('hex')}.${ext}`;
+  fs.writeFileSync(path.join(dir, nama), buffer);
+  return `uploads/absensi/surat/${nama}`;
+}
+
+const kunciTanggal = (d) => d.toISOString().slice(0, 10);
+
+/** Hari kerja sebelum/sesudah `tanggal` (UTC 00:00), melompati Sabtu, Minggu, dan tanggal merah. */
+function geserHariKerja(tanggal, arah) {
+  const d = new Date(tanggal);
+  do { d.setUTCDate(d.getUTCDate() + arah); } while (checkHoliday(d).isHoliday);
+  return d;
+}
+
+/** Apakah catatan ini bagian runtun izin/sakit (termasuk yang sudah dialfakan aturan surat). */
+const bagianRuntun = (r) => !!r && (STATUS_BUTUH_SURAT.includes(r.status) || (r.status === 'alpha' && !!r.status_pengajuan));
+
+/** Catatan perangkat di sekitar `tanggal` sebagai Map tanggal → catatan. */
+async function petaCatatanSekitar(userId, tanggal) {
+  const dari = new Date(tanggal); dari.setUTCDate(dari.getUTCDate() - RENTANG_RUNTUN_HARI);
+  const sampai = new Date(tanggal); sampai.setUTCDate(sampai.getUTCDate() + RENTANG_RUNTUN_HARI);
+  const rows = await prisma.absensi_pegawai.findMany({
+    where: { user_id: userId, tanggal: { gte: dari, lte: sampai } },
+    select: { id: true, tanggal: true, status: true, status_pengajuan: true, surat_izin: true },
+  });
+  return new Map(rows.map((r) => [kunciTanggal(r.tanggal), r]));
+}
+
+/** Runtun izin/sakit pada hari-hari kerja tepat SEBELUM `tanggal`: { hari, adaSurat }. */
+function hitungRuntunSebelum(peta, tanggal) {
+  let hari = 0;
+  let adaSurat = false;
+  let d = tanggal;
+  while (hari < RENTANG_RUNTUN_HARI) {
+    d = geserHariKerja(d, -1);
+    const r = peta.get(kunciTanggal(d));
+    if (!bagianRuntun(r)) break;
+    hari += 1;
+    if (r.surat_izin) adaSurat = true;
+  }
+  return { hari, adaSurat };
+}
+
+/** Hari ini harus dialfakan bila sudah >= 2 hari kerja izin/sakit beruntun tanpa satu pun surat. */
+const harusAlfa = (runtun) => runtun.hari >= BATAS_HARI_TANPA_SURAT && !runtun.adaSurat;
 
 /**
  * Convert UTC Date to WIB (UTC+7) components
@@ -1064,12 +1145,23 @@ const absensiController = {
         return res.status(400).json({ success: false, message: 'Status tidak valid' });
       }
 
+      const pd = adalahPerangkat(req);
+      if (pd && !['izin', 'sakit', 'cuti'].includes(status)) {
+        return res.status(400).json({ success: false, message: 'Perangkat desa tidak memiliki WFH/WFA. Pilih Izin, Sakit, atau Cuti.' });
+      }
+
       // Fix timezone: gunakan UTC date untuk konsistensi
       const t = new Date(tanggal);
       const y = t.getUTCFullYear();
       const m = String(t.getUTCMonth() + 1).padStart(2, '0');
       const d = String(t.getUTCDate()).padStart(2, '0');
       const targetDate = new Date(`${y}-${m}-${d}T00:00:00.000Z`);
+
+      // Perangkat hanya untuk hari ini: mengisi mundur/maju akan mengacak urutan
+      // runtun izin dan bisa dipakai menghindari aturan surat.
+      if (pd && `${y}-${m}-${d}` !== getWIB().dateString) {
+        return res.status(400).json({ success: false, message: 'Izin/sakit hanya bisa diajukan untuk hari ini.' });
+      }
 
       const existing = await prisma.absensi_pegawai.findUnique({
         where: { user_id_tanggal: { user_id: userId, tanggal: targetDate } }
@@ -1084,34 +1176,126 @@ const absensiController = {
           });
         }
         // Jika sudah submit sebelumnya, tolak
-        if (['izin', 'sakit', 'cuti', 'wfh', 'wfa'].includes(existing.status)) {
+        if (['izin', 'sakit', 'cuti', 'wfh', 'wfa'].includes(existing.status) || existing.status_pengajuan) {
           return res.status(400).json({
             success: false,
-            message: `Anda sudah submit ${existing.status.toUpperCase()} hari ini. Hanya bisa 1x absensi per hari.`
+            message: `Anda sudah submit ${(existing.status_pengajuan || existing.status).toUpperCase()} hari ini. Hanya bisa 1x absensi per hari.`
           });
         }
+      }
+
+      let data = { status, keterangan: keterangan || null };
+      let pesan = `${status} berhasil disubmit`;
+      if (pd) {
+        let suratPath = null;
+        if (req.body.surat) {
+          try {
+            suratPath = simpanSurat(req.body.surat, userId.toString());
+          } catch (err) {
+            if (err instanceof GalatSurat) return res.status(400).json({ success: false, message: err.message });
+            throw err;
+          }
+        }
+        data.surat_izin = suratPath;
+        if (STATUS_BUTUH_SURAT.includes(status) && !suratPath) {
+          const runtun = hitungRuntunSebelum(await petaCatatanSekitar(userId, targetDate), targetDate);
+          if (harusAlfa(runtun)) {
+            data = { ...data, status: 'alpha', status_pengajuan: status };
+            pesan = `Tercatat ALFA: ${status} lebih dari ${BATAS_HARI_TANPA_SURAT} hari kerja berturut-turut tanpa surat. Unggah surat di riwayat untuk memulihkannya.`;
+          }
+        }
+      }
+
+      if (existing) {
         const updated = await prisma.absensi_pegawai.update({
           where: { id: existing.id },
-          data: { status, keterangan: keterangan || null, updated_at: new Date() }
+          data: { ...data, updated_at: new Date() }
         });
-        return res.json({ success: true, message: `${status} berhasil disubmit`, data: updated });
+        return res.json({ success: true, message: pesan, data: updated });
       }
 
       const absensi = await prisma.absensi_pegawai.create({
         data: {
           user_id: userId,
           tanggal: targetDate,
-          status,
-          keterangan: keterangan || null,
+          ...data,
           created_at: new Date(),
           updated_at: new Date(),
         }
       });
 
-      return res.status(201).json({ success: true, message: `${status} berhasil disubmit`, data: absensi });
+      return res.status(201).json({ success: true, message: pesan, data: absensi });
     } catch (error) {
       console.error('[Absensi] Submit izin error:', error);
       return res.status(500).json({ success: false, message: 'Gagal submit izin', error: error.message });
+    }
+  },
+
+  /**
+   * Perangkat desa: unggah surat izin/sakit untuk hari yang sudah diajukan.
+   * Seluruh runtun izin/sakit di sekitar hari itu ikut tertutup surat, jadi
+   * hari yang sudah dialfakan aturan surat dipulihkan ke status aslinya.
+   * POST /api/absensi-perangkat/surat  Body: { tanggal: 'YYYY-MM-DD', surat: dataURL }
+   */
+  async unggahSurat(req, res) {
+    try {
+      const userId = BigInt(req.user.id);
+      const { tanggal, surat } = req.body;
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(String(tanggal || '')) || !surat) {
+        return res.status(400).json({ success: false, message: 'Tanggal dan berkas surat wajib diisi' });
+      }
+      const targetDate = new Date(`${tanggal}T00:00:00.000Z`);
+      const peta = await petaCatatanSekitar(userId, targetDate);
+      const sasaran = peta.get(tanggal);
+      if (!bagianRuntun(sasaran)) {
+        return res.status(400).json({ success: false, message: 'Surat hanya bisa diunggah untuk hari izin atau sakit.' });
+      }
+      if (sasaran.surat_izin) {
+        return res.status(400).json({ success: false, message: 'Surat untuk hari ini sudah diunggah.' });
+      }
+
+      let suratPath;
+      try {
+        suratPath = simpanSurat(surat, userId.toString());
+      } catch (err) {
+        if (err instanceof GalatSurat) return res.status(400).json({ success: false, message: err.message });
+        throw err;
+      }
+
+      // Kumpulkan runtun ke dua arah, lalu pulihkan hari yang dialfakan aturan surat.
+      const runtun = [sasaran];
+      for (const arah of [-1, 1]) {
+        let d = targetDate;
+        for (let i = 0; i < RENTANG_RUNTUN_HARI; i += 1) {
+          d = geserHariKerja(d, arah);
+          const r = peta.get(kunciTanggal(d));
+          if (!bagianRuntun(r)) break;
+          runtun.push(r);
+        }
+      }
+      const dipulihkan = runtun.filter((r) => r.status === 'alpha' && r.status_pengajuan);
+
+      await prisma.$transaction([
+        prisma.absensi_pegawai.update({
+          where: { id: sasaran.id },
+          data: { surat_izin: suratPath, updated_at: new Date() },
+        }),
+        ...dipulihkan.map((r) => prisma.absensi_pegawai.update({
+          where: { id: r.id },
+          data: { status: r.status_pengajuan, updated_at: new Date() },
+        })),
+      ]);
+
+      return res.json({
+        success: true,
+        message: dipulihkan.length
+          ? `Surat tersimpan. ${dipulihkan.length} hari ALFA dipulihkan ke izin/sakit.`
+          : 'Surat tersimpan.',
+        data: { surat_izin: suratPath, dipulihkan: dipulihkan.length },
+      });
+    } catch (error) {
+      console.error('[Absensi] Unggah surat error:', error);
+      return res.status(500).json({ success: false, message: 'Gagal mengunggah surat', error: error.message });
     }
   },
 
@@ -1330,6 +1514,8 @@ const absensiController = {
         const { radiusMeter } = await getAbsensiSettings('perangkat_desa');
         const libur = checkHoliday(new Date());
         const labelKantor = `Kantor Desa ${info.desa?.nama || ''}`.trim();
+        const hariIni = new Date(`${getWIB().dateString}T00:00:00.000Z`);
+        const runtun = hitungRuntunSebelum(await petaCatatanSekitar(userId, hariIni), hariIni);
         return res.json({
           success: true,
           data: {
@@ -1344,6 +1530,8 @@ const absensiController = {
             is_holiday: libur.isHoliday,
             holiday_reason: libur.isHoliday ? libur.reason : null,
             kantor_berkoordinat: !!info.kantor,
+            // true = izin/sakit hari ini tanpa surat akan tercatat ALFA
+            izin_tanpa_surat_jadi_alfa: harusAlfa(runtun),
             radius_meter: radiusMeter,
             lokasi_absen: info.kantor
               ? [{ label: labelKantor, latitude: info.kantor.lat, longitude: info.kantor.lng, radius_meter: radiusMeter, khusus: false }]
@@ -1426,20 +1614,13 @@ const absensiController = {
         return res.status(400).json({ success: false, message: 'Device ID wajib diisi' });
       }
 
+      // Perangkat desa: HP baru langsung menggantikan HP lama (keputusan user 4 Des 2026,
+      // supaya tidak bingung dengan popup "perangkat berbeda"). Login tetap butuh sandi + 2FA.
       if (adalahPerangkat(req)) {
-        // Atomik: hanya terisi bila masih kosong atau sama; HP lain ditolak sampai Pemdes mereset.
-        const { count } = await prisma.users.updateMany({
-          where: { id: userId, OR: [{ device_id: null }, { device_id }] },
-          data: { device_id }
-        });
-        if (count === 0) {
-          return res.status(409).json({
-            success: false,
-            code: 'PERANGKAT_TERKUNCI',
-            message: 'Akun ini sudah terkunci ke HP lain. Minta Bidang Pemdes mereset perangkat.'
-          });
+        const lama = await prisma.users.findUnique({ where: { id: userId }, select: { device_id: true } });
+        if (lama?.device_id && lama.device_id !== device_id) {
+          logger.info(`[Absensi] Perangkat desa user ${userId} pindah HP`);
         }
-        return res.json({ success: true, message: 'Device berhasil didaftarkan' });
       }
 
       await prisma.users.update({

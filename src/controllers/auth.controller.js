@@ -5,6 +5,7 @@ const prisma = require('../config/prisma');
 const logger = require('../utils/logger');
 const { validateDesaProfile, mustCompleteDesaProfile } = require('../config/desaProfile');
 const { SANDI_DEFAULT, SANDI_DEFAULT_PERANGKAT } = require('../config/sandiDefault');
+const { lengkapiIzinTurunan } = require('../config/desaPermissions');
 const serverSecurity = require('../services/serverSecurity.service');
 const { catatAktivitas } = require('../services/pantauAktivitas');
 const duaLangkah = require('../services/duaLangkah.service');
@@ -38,7 +39,7 @@ const loadDesaPermissions = async (userId, role) => {
       where: { user_id: BigInt(String(userId)) },
       select: { permission_key: true }
     });
-    return rows.map((row) => row.permission_key);
+    return lengkapiIzinTurunan(rows.map((row) => row.permission_key));
   } catch (error) {
     logger.error(`Gagal memuat hak akses desa untuk user ${userId}:`, error.message);
     return [];

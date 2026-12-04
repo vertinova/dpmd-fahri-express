@@ -32,7 +32,7 @@ const DESA_PERMISSIONS = [
   {
     key: 'aparatur-desa',
     label: 'Aparatur Desa',
-    description: 'Kelola data perangkat desa.',
+    description: 'Kelola data perangkat desa, termasuk Profil Desa dan titik lokasi kantor desa untuk presensi.',
   },
   {
     key: 'bankeu',
@@ -74,8 +74,26 @@ const sanitizePermissionKeys = (input) => {
   return [...new Set(cleaned)];
 };
 
+/**
+ * Izin yang otomatis ikut dimiliki pemegang izin lain. Operator Aparatur Desa
+ * yang mengatur titik kantor desa (Profil Desa) untuk presensi perangkat desa,
+ * jadi izin itu tidak perlu dicentang terpisah oleh Admin Desa. Hanya berlaku
+ * saat izin DIBACA; baris desa_user_permissions tetap apa adanya.
+ */
+const IZIN_TURUNAN = {
+  'aparatur-desa': ['profil-desa'],
+};
+
+/** Lengkapi daftar izin tersimpan dengan izin turunannya, tanpa duplikat. */
+const lengkapiIzinTurunan = (keys) => {
+  const hasil = new Set(keys);
+  for (const key of keys) (IZIN_TURUNAN[key] || []).forEach((k) => hasil.add(k));
+  return [...hasil];
+};
+
 module.exports = {
   DESA_PERMISSIONS,
   DESA_PERMISSION_KEYS,
   sanitizePermissionKeys,
+  lengkapiIzinTurunan,
 };

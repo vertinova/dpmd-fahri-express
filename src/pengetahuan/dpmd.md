@@ -413,12 +413,13 @@ Kata kunci: absen masuk, absen pulang, selfie, gps, radius kantor desa, titik ka
 Untuk: desa
 Presensi perangkat desa hanya mode Hadir di kantor desa dengan selfie dan GPS aktif. Lokasi acuan adalah titik kantor desa di menu Profil Desa; jarak yang diizinkan (radius) bawaannya 200 meter.
 Pesan galat:
-- "Koordinat kantor desa belum diisi. Minta operator desa mengisi titik kantor di Profil Desa."
+- "Lokasi kantor desa belum diatur. Minta operator Aparatur Desa di desa Anda mengatur lokasi kantor desa terlebih dahulu." (operator Aparatur Desa otomatis boleh membuka Profil Desa untuk mengisi titik kantor).
 - "Anda berada N meter dari Kantor Desa ... Absensi reguler hanya bisa dilakukan dalam radius N meter dari titik tersebut."
 - "Foto selfie wajib diambil", "Lokasi GPS wajib diaktifkan".
 - "Absensi belum dibuka. Jam buka absensi: ..." / "Absensi sudah ditutup. Jam tutup absensi: ..." (jam diatur admin; bawaan sistem buka 06.00, tutup 17.00, jam masuk 08.00 dengan toleransi 15 menit).
 - "Hari ini libur (...). Presensi tidak dibuka."
-- "Absensi hanya bisa dilakukan dari perangkat yang terdaftar." / "Akun ini sudah terkunci ke HP lain. Minta Bidang Pemdes mereset perangkat." (satu akun satu HP).
+- HP yang dipakai login otomatis didaftarkan menggantikan HP lama; perangkat desa tidak perlu minta reset ke Pemdes saat ganti HP.
+- Perangkat desa tidak punya WFH/WFA. Izin/sakit hanya untuk hari ini dan boleh melampirkan surat (foto/PDF, maks. 3 MB). Izin/sakit lebih dari 2 hari kerja berturut-turut tanpa surat tercatat ALFA mulai hari ke-3; mengunggah surat di riwayat memulihkan hari-hari itu.
 - "Anda sudah melakukan absen masuk hari ini", "Anda belum melakukan absen masuk hari ini", "Anda sudah melakukan absen keluar hari ini".
 <!-- sumber: be/src/controllers/absensi.controller.js -->
 

@@ -1677,6 +1677,8 @@ model absensi_pegawai {
   titik_absen_khusus String? @db.Citext
   device_id          String? @db.Citext
   tujuan_dinas       String? @db.Citext
+  surat_izin         String? @db.Citext
+  status_pengajuan   String? @db.Citext
   created_at         DateTime? @db.Timestamp(0)
   updated_at         DateTime? @db.Timestamp(0)
   user               users                  @relation(fields: [user_id], references: [id], onDelete: Cascade)

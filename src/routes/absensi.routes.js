@@ -35,6 +35,7 @@ router.post('/clock-in', ...swalayan, absensiController.clockIn);
 router.post('/clock-out', ...swalayan, absensiController.clockOut);
 router.post('/izin', ...swalayan, absensiController.submitIzin);
 router.post('/register-device', ...swalayan, absensiController.registerDevice);
+if (perangkat) router.post('/surat', ...swalayan, absensiController.unggahSurat);
 router.get('/success-messages', ...swalayan, absensiController.getSuccessMessages);
 if (!perangkat) {
 router.delete('/remove-device', auth, absensiController.removeDevice);

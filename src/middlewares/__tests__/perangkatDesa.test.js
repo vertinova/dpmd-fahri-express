@@ -9,6 +9,9 @@ jest.mock('../../config/prisma', () => ({
     findUnique: jest.fn(async () => null),
     update: jest.fn(() => Promise.resolve()),
   },
+  desa_user_permissions: {
+    findMany: jest.fn(async ({ where }) => (String(where.user_id) === '41' ? [{ permission_key: 'aparatur-desa' }] : [{ permission_key: 'bankeu' }])),
+  },
   bidangs: {
     findUnique: jest.fn(async ({ where }) => (Number(where.id) === 1 ? { nama: 'Sekretariat' } : { nama: 'Pemerintahan Desa' })),
   },
@@ -71,8 +74,8 @@ describe('auth — gerbang akun perangkat desa', () => {
 });
 
 describe('checkAbsensiAdmin per kelompok', () => {
-  const panggil = async (kelompokAbsensi, user) => {
-    const req = { kelompokAbsensi, user: { email: 'x@uji', ...user } };
+  const panggil = async (kelompokAbsensi, user, rute = {}) => {
+    const req = { kelompokAbsensi, user: { email: 'x@uji', ...user }, ...rute };
     const res = buatRes();
     let lanjut = false;
     await checkAbsensiAdmin(req, res, () => {
@@ -97,5 +100,16 @@ describe('checkAbsensiAdmin per kelompok', () => {
     expect((await panggil('pegawai', { role: 'pegawai', bidang_id: 6 })).res.statusCode).toBe(403);
     expect((await panggil('pegawai', { role: 'pegawai', bidang_id: 1 })).lanjut).toBe(true);
     expect((await panggil(undefined, { role: 'pegawai', bidang_id: 1 })).lanjut).toBe(true);
+  });
+
+  it('operator Aparatur Desa: hanya GET rute rekap, terkunci ke desanya', async () => {
+    const operator = { id: 41, role: 'desa', desa_id: 9 };
+    const rekap = { method: 'GET', route: { path: '/admin/rekap' } };
+    const hasil = await panggil('perangkat_desa', operator, rekap);
+    expect(hasil.lanjut).toBe(true);
+    expect((await panggil('perangkat_desa', operator, { method: 'POST', route: { path: '/admin/manual' } })).res.statusCode).toBe(403);
+    expect((await panggil('perangkat_desa', operator, { method: 'GET', route: { path: '/admin/desa-tanpa-koordinat' } })).res.statusCode).toBe(403);
+    expect((await panggil('perangkat_desa', { id: 42, role: 'desa', desa_id: 9 }, rekap)).res.statusCode).toBe(403);
+    expect((await panggil('pegawai', operator, rekap)).res.statusCode).toBe(403);
   });
 });

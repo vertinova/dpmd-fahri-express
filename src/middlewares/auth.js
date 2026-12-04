@@ -285,6 +285,12 @@ const checkRole = (...roles) => {
 
 // Bidang-based middleware for absensi admin
 // Allows: superadmin OR users whose bidang = 'Sekretariat'
+// Rute rekap presensi perangkat desa yang boleh dibaca operator Aparatur Desa.
+const RUTE_OPERATOR_DESA = new Set([
+  '/admin/dashboard-hari-ini', '/admin/rekap-pegawai', '/admin/history/:userId',
+  '/admin/rekap', '/admin/pegawai-absensi', '/admin/presensi-kosong', '/admin/settings',
+]);
+
 const checkAbsensiAdmin = async (req, res, next) => {
   if (!req.user) {
     return res.status(401).json({ success: false, message: 'Unauthorized' });
@@ -294,6 +300,15 @@ const checkAbsensiAdmin = async (req, res, next) => {
   if (req.kelompokAbsensi === 'perangkat_desa') {
     const bolehKelola = ['superadmin', 'sekretaris_dinas'].includes(req.user.role) || Number(req.user.bidang_id) === 6;
     if (bolehKelola) return next();
+    // Operator Aparatur Desa = admin presensi perangkat desanya sendiri, HANYA BACA.
+    // Cakupan desa dipaksa di filterAdmin/sasaranSesuai lewat req.operatorDesa.
+    if (req.user.role === 'desa' && req.user.desa_id && req.method === 'GET' && RUTE_OPERATOR_DESA.has(req.route?.path)) {
+      const { getDesaPermissions } = require('./desaPermission');
+      if ((await getDesaPermissions(req.user.id)).includes('aparatur-desa')) {
+        req.operatorDesa = true;
+        return next();
+      }
+    }
     return res.status(403).json({
       success: false,
       message: 'Akses ditolak - Hanya superadmin, sekretaris dinas, atau bidang Pemerintahan Desa'

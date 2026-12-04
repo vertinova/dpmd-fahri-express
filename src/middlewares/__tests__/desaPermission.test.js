@@ -7,7 +7,7 @@
 jest.mock('../../config/prisma', () => ({
   desa_user_permissions: {
     findMany: jest.fn(async ({ where }) => {
-      const izin = { 1: ['produk-hukum'], 2: ['kelembagaan'], 3: ['bankeu'] };
+      const izin = { 1: ['produk-hukum'], 2: ['kelembagaan'], 3: ['bankeu'], 4: ['aparatur-desa'] };
       return (izin[String(where.user_id)] || []).map((permission_key) => ({ permission_key }));
     }),
   },
@@ -15,10 +15,10 @@ jest.mock('../../config/prisma', () => ({
 
 const { requireDesaPermission } = require('../desaPermission');
 
-const jalankan = async (method, userId, options, role = 'desa') => {
+const jalankan = async (method, userId, options, role = 'desa', izin = 'produk-hukum') => {
   const res = { status: jest.fn(() => res), json: jest.fn(() => res) };
   const next = jest.fn();
-  await requireDesaPermission('produk-hukum', options)({ method, user: { id: userId, role, email: 'uji@uji.test' } }, res, next);
+  await requireDesaPermission(izin, options)({ method, user: { id: userId, role, email: 'uji@uji.test' } }, res, next);
   return next.mock.calls.length ? 'lolos' : res.status.mock.calls[0][0];
 };
 const BACA = { bacaJuga: ['kelembagaan', 'aparatur-desa'] };
@@ -47,5 +47,10 @@ describe('requireDesaPermission', () => {
   test('admin desa tetap ditolak, role lain tetap diteruskan', async () => {
     expect(await jalankan('GET', 2, BACA, 'admin_desa')).toBe(403);
     expect(await jalankan('POST', 9, BACA, 'superadmin')).toBe('lolos');
+  });
+
+  test('operator Aparatur Desa otomatis boleh mengelola Profil Desa', async () => {
+    expect(await jalankan('POST', 4, undefined, 'desa', 'profil-desa')).toBe('lolos');
+    expect(await jalankan('POST', 3, undefined, 'desa', 'profil-desa')).toBe(403);
   });
 });

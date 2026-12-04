@@ -11,6 +11,7 @@
 
 const prisma = require('../config/prisma');
 const logger = require('../utils/logger');
+const { lengkapiIzinTurunan } = require('../config/desaPermissions');
 
 // Cache pendek supaya tidak query per-request, tapi pencabutan izin tetap cepat terasa.
 const CACHE_TTL_MS = 30 * 1000;
@@ -28,7 +29,7 @@ const getDesaPermissions = async (userId) => {
     select: { permission_key: true },
   });
 
-  const keys = rows.map((row) => row.permission_key);
+  const keys = lengkapiIzinTurunan(rows.map((row) => row.permission_key));
   permissionCache.set(cacheKey, { keys, expiresAt: Date.now() + CACHE_TTL_MS });
   return keys;
 };
