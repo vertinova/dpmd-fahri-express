@@ -12,23 +12,34 @@
 
 const express = require('express');
 const { Readable } = require('stream');
+const { auth } = require('../middlewares/auth');
 const router = express.Router();
 
-const HOST_SAH = new Set(['restreamer', 'restreamer2']);
+// restreamer, restreamer2 … restreamer8 (BSW menambah host seiring jumlah kamera).
+// Domain tetap .kotabogor.go.id, jadi pola ini tidak membuka SSRF.
+const HOST_SAH = /^restreamer\d{0,2}$/;
 const PATH_SAH = /^[A-Za-z0-9/_.-]+\.(m3u8|ts)$/;
 
-router.get('/:host/*', async (req, res) => {
+// Wajib login: tanpa ini proxy jadi relay bandwidth terbuka, dan permintaannya
+// (±1/dtk per stream) jatuh ke keranjang rate-limit IP kantor bersama.
+router.get('/:host/*', auth, async (req, res) => {
 	const host = req.params.host;
 	const rest = req.params[0] || '';
-	if (!HOST_SAH.has(host)) return res.status(400).json({ success: false, message: 'Host tidak diizinkan' });
+	if (!HOST_SAH.test(host)) return res.status(400).json({ success: false, message: 'Host tidak diizinkan' });
 	if (rest.includes('..') || !PATH_SAH.test(rest)) return res.status(400).json({ success: false, message: 'Path tidak valid' });
 
 	let target = `https://${host}.kotabogor.go.id/memfs/${rest}`;
 	const ses = req.query.session;
 	if (typeof ses === 'string' && /^[A-Za-z0-9_-]+$/.test(ses)) target += `?session=${ses}`;
 
+	// Putus ke hulu bila browser sudah pergi (segmen basi/ganti halaman), dan
+	// jangan menunggu header hulu lebih dari 10 dtk (sumber BSW kadang macet).
+	const ac = new AbortController();
+	res.on('close', () => ac.abort());
+	const batas = setTimeout(() => ac.abort(), 10000);
 	try {
-		const hulu = await fetch(target, { headers: { 'User-Agent': 'DPMD-CCTV-Proxy' } });
+		const hulu = await fetch(target, { headers: { 'User-Agent': 'DPMD-CCTV-Proxy' }, signal: ac.signal });
+		clearTimeout(batas);
 		res.status(hulu.status);
 		const ct = hulu.headers.get('content-type');
 		if (ct) res.set('Content-Type', ct);
@@ -36,8 +47,10 @@ router.get('/:host/*', async (req, res) => {
 		// m3u8 selalu segar; segmen .ts boleh di-cache sebentar.
 		res.set('Cache-Control', rest.endsWith('.m3u8') ? 'no-cache' : 'public, max-age=10');
 		if (!hulu.body) return res.end();
-		return Readable.fromWeb(hulu.body).pipe(res);
+		return Readable.fromWeb(hulu.body).on('error', () => res.destroy()).pipe(res);
 	} catch (err) {
+		clearTimeout(batas);
+		if (res.headersSent || res.destroyed) return undefined;
 		return res.status(502).json({ success: false, message: 'Gagal mengambil stream' });
 	}
 });

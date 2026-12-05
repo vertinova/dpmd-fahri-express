@@ -258,6 +258,7 @@ const limiter = rateLimit({
   skip: (req) =>
     req.path === '/auth/renew' ||
     req.path === '/smart-cctv/media-izin' ||
+    req.path.startsWith('/cctv-hls/') ||
     (req.path.startsWith('/asta-desa/') && milikAkun(req)),
   handler: balas429('Terlalu banyak permintaan.'),
   standardHeaders: true,
@@ -292,6 +293,18 @@ const renewLimiter = rateLimit({
   legacyHeaders: false,
 });
 
+// Proxy HLS kamera publik: satu siaran live ±1 permintaan/dtk (playlist + segmen
+// tiap 2 dtk), ditambah cuplikan galeri. Keranjang sendiri per akun supaya
+// menonton CCTV tidak menghabiskan jatah modul lain.
+const cctvHlsLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 6000,
+  keyGenerator: kunciRateLimit,
+  handler: balas429('Terlalu banyak permintaan siaran kamera.'),
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
 // Rate limiting - More permissive for Bankeu uploads (1 juta proposals scenario)
 const bankeuUploadLimiter = rateLimit({
   windowMs: 15 * 60 * 1000, // 15 minutes
@@ -309,6 +322,7 @@ if (process.env.NODE_ENV === 'production') {
   app.use('/api/desa/bankeu-perubahan', bankeuUploadLimiter);
   app.use('/api/auth/renew', renewLimiter);
   app.use('/api/asta-desa', astaDesaLimiter);
+  app.use('/api/cctv-hls', cctvHlsLimiter);
   // Apply standard rate limit to other API routes
   app.use('/api/', limiter);
   logger.info('🛡️  Rate limiting enabled (akun 3000 / anonim 1000 req/15min API, Asta Desa 2000/akun, Bankeu 5000)');
