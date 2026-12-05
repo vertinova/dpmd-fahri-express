@@ -54,7 +54,7 @@ const hapus = (id) => prisma.kamera_publik.delete({ where: { id: BigInt(id) } })
 const { execFile } = require('child_process');
 
 const CUPLIKAN_MS = 60 * 1000;
-const GAGAL_MS = 30 * 1000;
+const GAGAL_MS = 10 * 1000; // < jeda ulang cepat klien (15 dtk) supaya ulangan benar-benar memotret lagi
 const MAKS_FFMPEG = 3; // CT 100 sudah sibuk; sisanya antre
 const cacheCuplikan = new Map(); // id -> { buf, waktu, galat }
 const sedangDibuat = new Map(); // id -> Promise
