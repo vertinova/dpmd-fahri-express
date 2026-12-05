@@ -644,6 +644,12 @@ app.use('/api/video-meetings', require('./routes/videoMeeting.routes'));
 // Smart CCTV — pengawasan kamera terpadu (kontrak layanan AI + kelola kamera)
 app.use('/api/smart-cctv', require('./routes/smartCctv.routes'));
 
+// Kamera Publik — katalog kamera lalu lintas publik (superadmin)
+app.use('/api/kamera-publik', require('./routes/kameraPublik.routes'));
+
+// Proxy HLS kamera publik (lewati batas 6-koneksi/host browser via HTTP/2 origin)
+app.use('/api/cctv-hls', require('./routes/cctvProxy.routes'));
+
 // Chatbot Smart Search routes
 app.use('/api/chatbot', chatbotRoutes);
 

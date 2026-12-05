@@ -4251,3 +4251,31 @@ model server_security_events {
   @@index([ip_address], map: "idx_sse_ip")
   @@index([event_type], map: "idx_sse_type")
 }
+
+enum kamera_publik_protokol {
+  iframe
+  hls
+  mjpeg
+  image
+}
+
+/// Katalog kamera lalu lintas publik (ATCS/Dishub) yang didaftarkan manual oleh
+/// superadmin. Terpisah dari cctv_cameras: tanpa RTSP, tanpa go2rtc.
+model kamera_publik {
+  id          BigInt                 @id @default(autoincrement())
+  nama        String
+  provinsi    String
+  kota        String?
+  lat         Float
+  lng         Float
+  protokol    kamera_publik_protokol
+  url         String
+  sumber_nama String
+  sumber_url  String?
+  aktif       Boolean                @default(true)
+  created_by  BigInt?
+  created_at  DateTime?              @default(now()) @db.Timestamp(0)
+  updated_at  DateTime?              @default(now()) @db.Timestamp(0)
+
+  @@index([provinsi, kota], map: "idx_kamera_publik_wilayah")
+}
