@@ -73,3 +73,12 @@ test('validasi jam_nonaktif dan maks_per_hari', () => {
 	}
 	expect(() => p.validasi({ ...p.bawaan(), maks_per_hari: 0 })).toThrow(expect.objectContaining({ status: 400 }));
 });
+
+test('validasi gaya & belajar: bawaan semua aktif, tipe salah ditolak, gaya dirapikan', () => {
+	expect(p.bawaan().belajar).toEqual({ gaya: true, ingatan: true, contoh: true });
+	const v = p.validasi({ ...p.bawaan(), gaya: '  - singkat  ', belajar: { contoh: false } });
+	expect(v.gaya).toBe('- singkat');
+	expect(v.belajar).toEqual({ gaya: true, ingatan: true, contoh: false });
+	expect(() => p.validasi({ ...p.bawaan(), gaya: 'x'.repeat(2001) })).toThrow(expect.objectContaining({ status: 400 }));
+	expect(() => p.validasi({ ...p.bawaan(), belajar: { ingatan: 'ya' } })).toThrow(expect.objectContaining({ status: 400 }));
+});

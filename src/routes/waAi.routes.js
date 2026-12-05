@@ -13,6 +13,7 @@ const waAi = require('../services/waAi.service');
 const pengaturan = require('../services/waAiPengaturan.service');
 const akunWa = require('../services/waAiAkun.service');
 const ujiMutu = require('../services/waAiUjiMutu.service');
+const belajar = require('../services/waAiBelajar.service');
 const { auth, checkRole } = require('../middlewares/auth');
 
 // Hanya akun superadmin bernama di WA_AI_PENGELOLA (bawaan "borgxy"): isinya chat pribadi pemilik.
@@ -53,11 +54,28 @@ router.get('/pengaturan', kelola, bungkus(async () => ({
 })));
 
 router.put('/pengaturan', kelola, bungkus(async (req) => {
-	const personaLama = (await pengaturan.ambilPengaturan()).persona;
+	const lama = await pengaturan.ambilPengaturan();
 	const nilai = await pengaturan.simpanPengaturan(req.body || {}, req.user.id);
 	logger.info(`WA AI: pengaturan disimpan oleh ${req.user.name} (mode ${nilai.mode})`);
-	if (nilai.persona !== personaLama) ujiMutu.jalankan(nilai.persona, `persona diubah ${req.user.name}`);
+	// Profil gaya & sakelar belajar ikut membentuk jawaban, jadi perubahannya juga diuji ulang.
+	const berubah = nilai.persona !== lama.persona ? 'persona'
+		: nilai.gaya !== (lama.gaya || '') || JSON.stringify(nilai.belajar) !== JSON.stringify(lama.belajar) ? 'belajar dari riwayat' : null;
+	if (berubah) ujiMutu.jalankan(nilai.persona, `${berubah} diubah ${req.user.name}`);
 	return nilai;
+}));
+
+// Belajar dari riwayat chat: indeks contoh (dibangun tiap malam / tombol), draf profil gaya, coba cari contoh.
+router.get('/belajar', kelola, bungkus(() => belajar.statusBelajar()));
+router.post('/belajar/indeks', kelola, bungkus(async (req) => {
+	logger.info(`WA AI: indeks contoh diperbarui manual oleh ${req.user.name}`);
+	belajar.bangunIndeks().catch((e) => logger.warn(`WA AI: indeks contoh gagal: ${e.message}`));
+	return { status: 'berjalan' };
+}));
+router.post('/belajar/gaya', kelola, bungkus(() => belajar.mulaiSusunGaya()));
+router.post('/belajar/cari', kelola, bungkus(async (req) => {
+	const { pesan } = req.body || {};
+	if (typeof pesan !== 'string' || !pesan.trim() || pesan.length > 1000) throw Object.assign(new Error('pesan wajib diisi (maks 1000 karakter)'), { status: 400 });
+	return belajar.cariContoh(pesan);
 }));
 
 // Uji mutu: pesan contoh dijalankan ulang otomatis tiap persona berubah, atau dari tombol di halaman.
@@ -138,10 +156,12 @@ router.post('/chat/:chatId/lanjutkan', kelola, bungkus(async (req) => {
 }));
 
 router.post('/uji', kelola, bungkus(async (req) => {
-	const { pesan, persona } = req.body || {};
+	const { pesan, persona, gaya, belajar: bel } = req.body || {};
 	if (typeof pesan !== 'string' || !pesan.trim()) throw Object.assign(new Error('pesan wajib diisi'), { status: 400 });
 	if (persona !== undefined && (typeof persona !== 'string' || persona.length > 8000)) throw Object.assign(new Error('persona harus teks maksimal 8000 karakter'), { status: 400 });
-	return waAi.ujiJawaban(pesan, persona);
+	if (gaya !== undefined && (typeof gaya !== 'string' || gaya.length > 2000)) throw Object.assign(new Error('gaya harus teks maksimal 2000 karakter'), { status: 400 });
+	const sakelar = bel && typeof bel === 'object' ? Object.fromEntries(['gaya', 'contoh'].filter((k) => typeof bel[k] === 'boolean').map((k) => [k, bel[k]])) : undefined;
+	return waAi.ujiJawaban(pesan, persona, { gaya, belajar: sakelar });
 }));
 
 module.exports = router;

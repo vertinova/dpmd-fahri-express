@@ -17,6 +17,7 @@ const { kueri, jalankan } = require('../config/sqlMentah');
 const alerts = require('./serverAlerts.service');
 const { ambilPengaturan, ATURAN_TETAP } = require('./waAiPengaturan.service');
 const akunWa = require('./waAiAkun.service');
+const belajar = require('./waAiBelajar.service');
 
 const MAKS_RIWAYAT = 12;
 const MAKS_ANTRE = 10;
@@ -24,7 +25,10 @@ const MAKS_PANJANG_PESAN = 1000;
 const MAKS_JEJAK = 200;
 const MENIT = 60000;
 const JAM = 60 * MENIT;
-const AMBIL_WAHA = 30;
+// 60 (dulu 30): selain 24 jam terakhir, juga bahan ingatan percakapan lama dengan orang yang sama.
+const AMBIL_WAHA = 60;
+const MAKS_INGATAN = 16;
+const INGATAN_HARI = 90;
 const SIMPAN_HARI = 30;
 const KUNCI_PAKSA = 'wa_ai_paksa';
 const KUNCI_ALERT = 'wa_ai:sesi';
@@ -387,9 +391,24 @@ const tindakan = (cfg, nomor, tersimpan) => {
 	return { aksi, alasan: 'kontak tersimpan' };
 };
 
+const tanggalPendek = (ms) => new Date(ms).toLocaleDateString('id-ID', { timeZone: 'Asia/Jakarta', day: 'numeric', month: 'short' });
+
+// Ingatan per kontak: pesan lebih lama dari 24 jam dengan orang yang SAMA, diringkas jadi catatan
+// (bukan giliran chat) agar AI tahu topik & keakraban tanpa mengira itu pertanyaan yang belum dijawab.
+const catatanIngatan = (riwayat, s) => {
+	const baris = riwayat
+		.filter((m) => { const umur = Date.now() - mdtk(m.timestamp); return umur >= 24 * JAM && umur < INGATAN_HARI * 24 * JAM; })
+		.map((m) => [m, teksPesan(m, s)])
+		.filter(([, t]) => t)
+		.slice(-MAKS_INGATAN)
+		.map(([m, t]) => `[${tanggalPendek(mdtk(m.timestamp))}] ${m.fromMe ? 'Saya' : 'Dia'}: ${t.replace(/\s+/g, ' ').slice(0, 200)}`);
+	return baris.length ? `(Catatan percakapan lama dengan orang ini, sudah lewat dan tidak perlu dijawab ulang:\n${baris.join('\n')})` : '';
+};
+
 // Riwayat WAHA → pesan LLM: pesan pemilik dan bot sama-sama "assistant" agar AI meniru gaya pemilik
-// dan tahu apa yang sudah dijawab. Hanya 24 jam terakhir; selalu diakhiri pesan pengirim.
-const keLLM = (riwayat, antre, s = null) => {
+// dan tahu apa yang sudah dijawab. Giliran hanya 24 jam terakhir; selalu diakhiri pesan pengirim.
+// ingatan = pesan lebih lama dengan orang yang sama ikut sebagai catatan di giliran pertama.
+const keLLM = (riwayat, antre, s = null, ingatan = false) => {
 	const hasil = [];
 	for (const m of riwayat.filter((x) => Date.now() - mdtk(x.timestamp) < 24 * JAM)) {
 		const content = teksPesan(m, s);
@@ -408,7 +427,25 @@ const keLLM = (riwayat, antre, s = null) => {
 		potong[0] = { role: 'user', content: `(Sebelumnya nomor ini menulis: "${awal.content.slice(-500)}")\n${potong[0].content}` };
 	}
 	while (potong[0]?.role === 'assistant') potong.shift();
+	const lama = ingatan ? catatanIngatan(riwayat, s) : '';
+	if (lama && potong[0]) potong[0] = { role: 'user', content: `${lama}\n\n${potong[0].content}` };
 	return potong;
+};
+
+// Profil gaya (pengaturan `gaya`) ditempel statis di ujung persona: cache prefix llama-server tetap terpakai.
+const personaDengan = (cfg, dasar = cfg.persona) => (cfg.belajar?.gaya !== false && cfg.gaya?.trim()
+	? `${dasar}\n\nGaya menulis pemilik nomor (disusun dari riwayat chat-nya; ikuti selama tidak bertentangan dengan aturan di atas):\n${cfg.gaya.trim()}`
+	: dasar);
+
+// Contoh dari chat lain: tambahan saja, jadi galat DB/indeks tidak boleh menggagalkan balasan.
+const contohMirip = async (cfg, pesan, kecualiJid = []) => {
+	if (cfg.belajar?.contoh === false) return [];
+	try {
+		return await belajar.cariContoh(pesan, kecualiJid);
+	} catch (e) {
+		logger.warn(`WA AI: contoh mirip tidak tersedia: ${e.message}`);
+		return [];
+	}
 };
 
 const MAKS_PUTARAN_ALAT = 3;
@@ -536,7 +573,7 @@ const susunAlat = async (chatId, s, kontak, pesan = []) => {
 };
 
 // Nama & catatan alat ditaruh di ujung prompt sistem supaya awalan statis tetap terpakai cache llama-server.
-const tanyaLLM = async (riwayat, persona, kontak, alat = null) => {
+const tanyaLLM = async (riwayat, persona, kontak, alat = null, tambahan = '') => {
 	const url = process.env.GEMA_LLM_URL;
 	if (!url) throw new Error('GEMA_LLM_URL belum diisi');
 	const headers = { 'Content-Type': 'application/json' };
@@ -546,6 +583,8 @@ const tanyaLLM = async (riwayat, persona, kontak, alat = null) => {
 		sistem += `\n\nNama lawan bicara (${kontak.tersimpan ? 'di buku kontak pemilik' : 'nama profil WhatsApp-nya'}): ${kontak.nama.slice(0, 60)}. Sapa dengan namanya bila wajar, misalnya "Pak Budi"; abaikan bila itu bukan nama orang.`;
 	}
 	if (alat?.catatan) sistem += `\n\n${alat.catatan}`;
+	// Paling akhir: berubah tiap pesan (contoh mirip), jadi bagian statis di depannya tetap ter-cache.
+	if (tambahan) sistem += `\n\n${tambahan}`;
 	const pesan = [{ role: 'system', content: sistem }, ...riwayat];
 
 	for (let putaran = 0; putaran <= MAKS_PUTARAN_ALAT; putaran += 1) {
@@ -695,8 +734,9 @@ const kirimBalasan = async (chatId, s) => {
 	if (pakaiAi) {
 		tambahRiwayat(s, 'user', antre);
 		await simpan(chatId, s);
-		const pesan = dariWaha ? keLLM(dariWaha, antre, s) : s.riwayat;
+		const pesan = dariWaha ? keLLM(dariWaha, antre, s, cfg.belajar?.ingatan !== false) : s.riwayat;
 		ket = dariWaha ? `konteks: ${pesan.length} giliran dari riwayat WAHA` : 'riwayat WAHA tidak tersedia, konteks cadangan';
+		if (dariWaha && pesan[0]?.content.startsWith('(Catatan percakapan lama')) ket += ' + ingatan lama';
 
 		if (cfg.jalur_cepat) {
 			jawaban = await akunWa.jawabCepat(s.nomor, antre)
@@ -704,7 +744,9 @@ const kirimBalasan = async (chatId, s) => {
 			if (jawaban) ket = 'jalur cepat: data aplikasi tanpa LLM';
 		}
 		if (!jawaban) try {
-			jawaban = await tanyaLLM(pesan, cfg.persona, kontak, await susunAlat(chatId, s, kontak, pesan));
+			const contoh = await contohMirip(cfg, antre, s.jid);
+			if (contoh.length) ket += ` + ${contoh.length} contoh mirip`;
+			jawaban = await tanyaLLM(pesan, personaDengan(cfg), kontak, await susunAlat(chatId, s, kontak, pesan), belajar.catatanContoh(contoh));
 		} catch (e) {
 			if (!cfg.balasan_cadangan && !alih) {
 				catat('gagal', chatId, { nama, alasan: e.message });
@@ -978,8 +1020,11 @@ const _resetPicAsta = () => { picAsta = null; };
 // mengubah sesuatu (catat reset sandi, teruskan, ingat) hanya dicatat sebagai "dipanggil".
 const ALAT_BACA = new Set(['panduan_aplikasi', 'kontak_admin_desa', 'cek_asta_desa']);
 
-const ujiJawaban = async (pesan, persona, { denganAlat = false } = {}) => {
-	const cfg = await ambilPengaturan();
+// gaya/belajar = isi draf di halaman (belum disimpan); kosong = pakai yang tersimpan.
+const ujiJawaban = async (pesan, persona, { denganAlat = false, gaya, belajar: bel } = {}) => {
+	const cfg = { ...(await ambilPengaturan()) };
+	if (gaya !== undefined) cfg.gaya = gaya;
+	if (bel) cfg.belajar = { ...cfg.belajar, ...bel };
 	const dipanggil = [];
 	let alat = null;
 	if (denganAlat) {
@@ -991,8 +1036,10 @@ const ujiJawaban = async (pesan, persona, { denganAlat = false } = {}) => {
 			};
 		}
 	}
-	const jawaban = await tanyaLLM([{ role: 'user', content: String(pesan).slice(0, 1000) }], persona || cfg.persona, null, alat);
-	return { jawaban, diam: /\[DIAM\]/i.test(jawaban), alat: dipanggil };
+	// Sama dengan balasan sungguhan: profil gaya + contoh mirip ikut, agar uji mutu juga menguji hasil belajar.
+	const contoh = await contohMirip(cfg, pesan);
+	const jawaban = await tanyaLLM([{ role: 'user', content: String(pesan).slice(0, 1000) }], personaDengan(cfg, persona || cfg.persona), null, alat, belajar.catatanContoh(contoh));
+	return { jawaban, diam: /\[DIAM\]/i.test(jawaban), alat: dipanggil, contoh };
 };
 
 const ringkasan = async () => ({
@@ -1112,6 +1159,9 @@ const start = () => {
 	setInterval(aman('pemantau sesi', pantauSesi), 2 * MENIT).unref();
 	setInterval(aman('pembersihan', bersihkan), 6 * JAM).unref();
 	setInterval(aman('ringkasan harian', periksaRingkasan), MENIT).unref();
+	// Indeks contoh dari riwayat: dibangun pertama kali ±5 menit setelah start, lalu tiap malam 01.00–04.59 WIB.
+	setTimeout(aman('indeks contoh', () => belajar.periksaIndeks()), 5 * MENIT).unref();
+	setInterval(aman('indeks contoh', () => belajar.periksaIndeks()), 15 * MENIT).unref();
 };
 
 const _reset = () => {
@@ -1129,4 +1179,6 @@ const _reset = () => {
 module.exports = {
 	terima, jejakTerbaru, lanjutkanAi, statusWaha, qrWaha, restartWaha, daftarKontak, ujiJawaban, ringkasan, aturPaksa, ringkasPaksa,
 	start, pantauSesi, pulihkanJadwal, periksaRingkasan, susunRingkasan, dalamJamNonaktif, parsePerintah, kirimTeks, catat, _reset, _resetPicAsta,
+	// Dipakai waAiBelajar.service (indeks contoh) dan tes.
+	wahaGet, session, keLLM, personaDengan,
 };

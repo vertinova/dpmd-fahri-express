@@ -333,7 +333,7 @@ test('balasan cadangan kosong + LLM gagal: diam, tercatat gagal', async () => {
 
 test('ujiJawaban: tidak mengirim apa pun dan memakai persona yang diberikan', async () => {
 	const hasil = await waAi.ujiJawaban('halo', 'Persona X');
-	expect(hasil).toEqual({ jawaban: 'Jawaban AI', diam: false, alat: [] });
+	expect(hasil).toEqual({ jawaban: 'Jawaban AI', diam: false, alat: [], contoh: [] });
 	expect(kirim()).toHaveLength(0);
 	const llm = global.fetch.mock.calls.find((c) => c[0].includes('/chat/completions'));
 	expect(JSON.parse(llm[1].body).messages[0].content).toContain('Persona X');
@@ -1082,4 +1082,36 @@ test('ujiJawaban denganAlat: alat yang mengubah sesuatu tidak dijalankan, hanya 
 	expect(akunWa.pushPengelola).not.toHaveBeenCalled();
 	expect(kirim()).toHaveLength(0);
 	expect(mockDb.jejak.some((j) => j.jenis === 'diteruskan')).toBe(false);
+});
+
+test('keLLM ingatan: pesan >24 jam s.d. 90 hari jadi catatan di giliran pertama, tanpa ingatan tidak ada', () => {
+	const lalu = (jam) => Math.floor((Date.now() - jam * 3600000) / 1000);
+	const r = [
+		{ fromMe: false, body: 'terlalu lama', timestamp: lalu(24 * 100) },
+		{ fromMe: false, body: 'proposal sudah dikirim?', timestamp: lalu(48) },
+		{ fromMe: true, source: 'app', body: 'sudah kemarin', timestamp: lalu(47) },
+		{ fromMe: false, body: 'pak, besok ke kantor?', timestamp: lalu(1) },
+	];
+	const dengan = waAi.keLLM(r, 'pak, besok ke kantor?', null, true);
+	expect(dengan).toHaveLength(1);
+	expect(dengan[0].content).toMatch(/^\(Catatan percakapan lama[^]*\] Dia: proposal sudah dikirim\?\n\[[^\]]+\] Saya: sudah kemarin\)\n\npak, besok ke kantor\?$/);
+	expect(dengan[0].content).not.toContain('terlalu lama');
+	expect(waAi.keLLM(r, 'pak, besok ke kantor?')).toEqual([{ role: 'user', content: 'pak, besok ke kantor?' }]);
+});
+
+test('personaDengan: profil gaya ditempel di ujung persona kecuali dimatikan atau kosong', () => {
+	expect(waAi.personaDengan({ persona: 'P', gaya: '- singkat', belajar: { gaya: true } })).toMatch(/^P\n\nGaya menulis pemilik[^]*\n- singkat$/);
+	expect(waAi.personaDengan({ persona: 'P', gaya: '- singkat', belajar: { gaya: false } })).toBe('P');
+	expect(waAi.personaDengan({ persona: 'P', gaya: '  ' })).toBe('P');
+	expect(waAi.personaDengan({ persona: 'P', gaya: 'x' }, 'Lain')).toMatch(/^Lain\n\n/);
+});
+
+test('ujiJawaban: profil gaya dari draf dipakai tanpa disimpan', async () => {
+	mockCfg = { ...mockCfg, gaya: '- tersimpan', belajar: { gaya: true, ingatan: true, contoh: true } };
+	await waAi.ujiJawaban('halo', 'Persona X', { gaya: '- dari draf' });
+	const sistem = () => JSON.parse(global.fetch.mock.calls.filter((c) => c[0].includes('/chat/completions')).pop()[1].body).messages[0].content;
+	expect(sistem()).toContain('- dari draf');
+	expect(sistem()).not.toContain('- tersimpan');
+	await waAi.ujiJawaban('halo', 'Persona X', { belajar: { gaya: false } });
+	expect(sistem()).not.toContain('Gaya menulis pemilik');
 });

@@ -79,6 +79,11 @@ const bawaan = () => ({
 	// Akun admin desa/kecamatan yang bertanya data dengan pola jelas: dijawab mesin seketika, tanpa jeda & LLM.
 	jalur_cepat: true,
 	persona: PERSONA_BAWAAN,
+	// Profil gaya menulis pemilik (draf disusun Gema dari riwayat, disunting di halaman); kosong = tidak dipakai.
+	gaya: '',
+	// Belajar dari riwayat WAHA: gaya = tempel profil gaya, ingatan = percakapan lama dengan orang yang sama,
+	// contoh = balasan pemilik untuk pesan mirip dari chat lain (waAiBelajar.service).
+	belajar: { gaya: true, ingatan: true, contoh: true },
 	balasan_cadangan: 'Terima kasih, pesannya sudah saya terima. Nanti saya balas ya.',
 });
 
@@ -140,6 +145,19 @@ const validasi = (input = {}) => {
 	const persona = input.persona.trim();
 	if (persona.length < 20 || persona.length > 8000) throw galat('persona harus 20–8000 karakter');
 
+	const gaya = input.gaya === undefined || input.gaya === null ? '' : input.gaya;
+	if (typeof gaya !== 'string') throw galat('gaya harus berupa teks');
+	if (gaya.trim().length > 2000) throw galat('profil gaya maksimal 2000 karakter');
+
+	const belajarMasuk = input.belajar ?? {};
+	if (typeof belajarMasuk !== 'object' || Array.isArray(belajarMasuk)) throw galat('belajar harus berupa objek');
+	const belajar = {};
+	for (const k of ['gaya', 'ingatan', 'contoh']) {
+		const v = belajarMasuk[k] === undefined ? true : belajarMasuk[k];
+		if (typeof v !== 'boolean') throw galat(`belajar.${k} harus true atau false`);
+		belajar[k] = v;
+	}
+
 	if (typeof input.balasan_cadangan !== 'string') throw galat('balasan_cadangan harus berupa teks');
 	const cadangan = input.balasan_cadangan.trim();
 	if (cadangan.length > 500) throw galat('balasan_cadangan maksimal 500 karakter');
@@ -167,6 +185,8 @@ const validasi = (input = {}) => {
 			return input.jalur_cepat;
 		})(),
 		persona,
+		gaya: gaya.trim(),
+		belajar,
 		balasan_cadangan: cadangan,
 	};
 };
