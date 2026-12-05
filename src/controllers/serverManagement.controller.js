@@ -20,7 +20,9 @@ const apps = require('../services/serverApps.service');
 const geo = require('../services/serverGeo.service');
 // `audit` sudah dipakai untuk fungsi jejak aktivitas di bawah.
 const audit_ = require('../services/serverAudit.service');
-const { LOG_FILES, SYSTEM_LOGS, CLEANUP_TARGETS, DEFAULT_CONFIG, SERVER_LOCATION } = require('../config/serverManagement');
+const { LOG_FILES, SYSTEM_LOGS, CLEANUP_TARGETS, DEFAULT_CONFIG, SERVER_LOCATION, EVENT_TYPES } = require('../config/serverManagement');
+const securityAnalis = require('../services/securityAnalis.service');
+const laporanKeamanan = require('../services/laporanKeamanan.service');
 
 const LOG_MODULE = 'manajemen_server';
 
@@ -254,17 +256,30 @@ exports.blocklist = async (req, res) => {
 
 exports.blockIp = async (req, res) => {
   try {
-    const ip = security.bersihkanIp(req.body?.ip);
-    if (!net.isIP(ip)) return gagal(res, new Error('Alamat IP tidak valid'), 400);
-    if (ip === security.bersihkanIp(req.ip)) {
-      return gagal(res, new Error('Tidak bisa memblokir IP Anda sendiri — Anda akan terkunci dari aplikasi.'), 400);
+    const mentah = security.bersihkanIp(req.body?.ip);
+    const cidr = net.isIP(mentah) ? null : security.parseCidr(mentah);
+    if (!net.isIP(mentah) && !cidr) return gagal(res, new Error('Alamat IP atau subnet (CIDR) tidak valid'), 400);
+    const ip = cidr ? cidr.teks : mentah;
+    if (cidr) {
+      if (security.cidrMemuat(cidr.teks, security.bersihkanIp(req.ip))) {
+        return gagal(res, new Error('Subnet ini memuat IP Anda sendiri — Anda akan terkunci dari aplikasi.'), 400);
+      }
+    } else {
+      if (ip === security.bersihkanIp(req.ip)) {
+        return gagal(res, new Error('Tidak bisa memblokir IP Anda sendiri — Anda akan terkunci dari aplikasi.'), 400);
+      }
+      if (security.diWhitelist(ip)) return gagal(res, new Error('IP ini ada di whitelist. Hapus dari whitelist dulu.'), 400);
     }
-    if (security.diWhitelist(ip)) return gagal(res, new Error('IP ini ada di whitelist. Hapus dari whitelist dulu.'), 400);
     const menit = req.body?.minutes ? Math.max(1, Math.min(525600, Number(req.body.minutes))) : null;
     const alasan = String(req.body?.reason || 'Diblokir manual oleh superadmin').slice(0, 500);
-    const hasil = await security.blockIp({ ip, reason: alasan, minutes: menit, by: req.user.name || req.user.email });
-    audit(req, 'create', ip, `Memblokir IP ${ip}${menit ? ` selama ${menit} menit` : ' permanen'}: ${alasan}`);
-    res.json({ success: true, data: hasil, message: `IP ${ip} diblokir` });
+    let hasil;
+    try {
+      hasil = await security.blockIp({ ip, reason: alasan, minutes: menit, by: req.user.name || req.user.email });
+    } catch (e) {
+      return gagal(res, e, 400); // mis. subnet memuat IP tepercaya
+    }
+    audit(req, 'create', ip, `Memblokir ${cidr ? 'subnet' : 'IP'} ${ip}${menit ? ` selama ${menit} menit` : ' permanen'}: ${alasan}`);
+    res.json({ success: true, data: hasil, message: `${cidr ? 'Subnet' : 'IP'} ${ip} diblokir` });
   } catch (error) {
     gagal(res, error);
   }
@@ -282,7 +297,18 @@ exports.blockBulk = async (req, res) => {
     const dilewati = [];
     for (const mentah of daftar) {
       const ip = security.bersihkanIp(mentah);
-      if (!net.isIP(ip)) dilewati.push({ ip, reason: 'IP tidak valid' });
+      const cidr = net.isIP(ip) ? null : security.parseCidr(ip);
+      if (cidr) {
+        if (security.cidrMemuat(cidr.teks, ipSaya)) dilewati.push({ ip: cidr.teks, reason: 'Subnet memuat IP Anda' });
+        else {
+          try {
+            await security.blockIp({ ip: cidr.teks, reason: alasan, minutes: menit, by: req.user.name || req.user.email });
+            diblokir.push(cidr.teks);
+          } catch (e) {
+            dilewati.push({ ip: cidr.teks, reason: e.message });
+          }
+        }
+      } else if (!net.isIP(ip)) dilewati.push({ ip, reason: 'IP tidak valid' });
       else if (ip === ipSaya) dilewati.push({ ip, reason: 'IP Anda sendiri' });
       else if (security.diWhitelist(ip)) dilewati.push({ ip, reason: 'Ada di whitelist' });
       else if (security.ipPrivat(ip)) dilewati.push({ ip, reason: 'IP internal/proxy' });
@@ -302,10 +328,11 @@ exports.blockBulk = async (req, res) => {
 
 exports.securityGeo = async (req, res) => {
   try {
-    const data = await security.getGeoMap({ range: String(req.query.range || '24h'), visitors: metrics.getTraffic().top_ips || [] });
+    const { range, dari, sampai } = req.query;
+    const data = await security.getGeoMap({ range: String(range || '24h'), dari: dari && String(dari), sampai: sampai && String(sampai), visitors: metrics.getTraffic().top_ips || [] });
     res.json({ success: true, data: { ...data, server: SERVER_LOCATION } });
   } catch (error) {
-    gagal(res, error);
+    gagal(res, error, error.status || 500);
   }
 };
 
@@ -365,10 +392,79 @@ exports.geoLookup = async (req, res) => {
 
 exports.unblockIp = async (req, res) => {
   try {
-    const ip = security.bersihkanIp(req.params.ip);
+    // CIDR memuat "/" sehingga tidak muat di :ip; rute tanpa :ip membaca ?ip=
+    const mentah = security.bersihkanIp(req.params.ip ?? req.query.ip);
+    const cidr = net.isIP(mentah) ? null : security.parseCidr(mentah);
+    if (!net.isIP(mentah) && !cidr) return gagal(res, new Error('Alamat IP atau subnet (CIDR) tidak valid'), 400);
+    const ip = cidr ? cidr.teks : mentah;
     await security.unblockIp(ip);
-    audit(req, 'delete', ip, `Membuka blokir IP ${ip}`);
+    audit(req, 'delete', ip, `Membuka blokir ${cidr ? 'subnet' : 'IP'} ${ip}`);
     res.json({ success: true, message: `Blokir IP ${ip} dibuka` });
+  } catch (error) {
+    gagal(res, error);
+  }
+};
+
+exports.securityHeatmap = async (req, res) => {
+  try {
+    res.json({ success: true, data: await security.getHeatmap({ range: String(req.query.range || '24h') }) });
+  } catch (error) {
+    gagal(res, error, error.status || 500);
+  }
+};
+
+exports.securityAturanRiwayat = async (req, res) => {
+  try {
+    res.json({ success: true, data: await security.getAturanRiwayat() });
+  } catch (error) {
+    gagal(res, error);
+  }
+};
+
+exports.securityAnalisis = async (req, res) => {
+  try {
+    const data = await securityAnalis.analisis(req.params.ip, { segar: req.body?.segar === true });
+    res.json({ success: true, data });
+  } catch (error) {
+    gagal(res, error, error.status || 500);
+  }
+};
+
+exports.laporanKeamanan = async (req, res) => {
+  try {
+    const sampai = String(req.query.sampai || laporanKeamanan.geser(laporanKeamanan.tanggalWib(), -1));
+    const dari = String(req.query.dari || laporanKeamanan.geser(sampai, -6));
+    const pdf = await laporanKeamanan.buatLaporan({ dari, sampai }); // melempar 400 bila rentang tidak sah
+    audit(req, 'read', 'laporan_keamanan', `Mengunduh laporan keamanan ${dari} s/d ${sampai}`);
+    res.set({
+      'Content-Type': 'application/pdf',
+      'Content-Disposition': `attachment; filename="laporan-keamanan-${dari}_${sampai}.pdf"`,
+      'Content-Length': pdf.length,
+    });
+    res.end(pdf);
+  } catch (error) {
+    gagal(res, error, error.status || 500);
+  }
+};
+
+exports.laporanArsip = (req, res) => {
+  res.json({ success: true, data: laporanKeamanan.daftarArsip() });
+};
+
+exports.laporanArsipUnduh = (req, res) => {
+  const berkas = laporanKeamanan.pathArsip(req.params.nama);
+  if (!berkas) return gagal(res, new Error('Arsip tidak ditemukan'), 404);
+  audit(req, 'read', req.params.nama, `Mengunduh arsip laporan keamanan ${req.params.nama}`);
+  res.download(berkas, req.params.nama);
+};
+
+exports.testWa = async (req, res) => {
+  try {
+    const nomor = (await store.getConfig({ segar: true })).notifications?.wa_nomor || [];
+    if (!nomor.length) return gagal(res, new Error('Belum ada nomor WhatsApp penerima. Simpan nomor di pengaturan lebih dulu.'), 400);
+    const hasil = await alerts.kirimWaLangsung('✅ Uji kanal peringatan WhatsApp — Manajemen Server DPMD. Bila pesan ini sampai, kanal berfungsi.');
+    audit(req, 'create', 'wa_uji', `Uji kirim WhatsApp: ${hasil.terkirim} terkirim, ${hasil.gagal.length} gagal`);
+    res.json({ success: true, ...hasil });
   } catch (error) {
     gagal(res, error);
   }
@@ -440,6 +536,37 @@ const angka = (v, min, max, cadangan) => {
   return Math.min(max, Math.max(min, n));
 };
 
+const bool = (v) => v === true || v === 'true';
+
+/** Aturan respons otomatis: maks 20, setiap bidang dipaksa ke bentuk dan rentang yang sah. */
+const bersihkanAturan = (larik) => {
+  const dipakai = new Set();
+  return larik.slice(0, 20).map((mentah, i) => {
+    const a = mentah && typeof mentah === 'object' ? mentah : {};
+    let id = typeof a.id === 'string' && /^[a-z0-9-]{1,40}$/.test(a.id) ? a.id : '';
+    if (!id || dipakai.has(id)) id = `a-${Date.now().toString(36)}-${i}`;
+    dipakai.add(id);
+    return {
+      id,
+      nama: String(a.nama ?? '').trim().slice(0, 60) || 'Aturan',
+      aktif: bool(a.aktif),
+      jenis: Array.isArray(a.jenis) ? [...new Set(a.jenis.map(String).filter((k) => Object.hasOwn(EVENT_TYPES, k)))].slice(0, 30) : [],
+      ambang: Math.round(angka(a.ambang, 2, 10000, 10)),
+      jendela_menit: Math.round(angka(a.jendela_menit, 1, 1440, 10)),
+      cakupan: ['ip', 'subnet', 'negara'].includes(a.cakupan) ? a.cakupan : 'ip',
+      durasi_menit: Math.round(angka(a.durasi_menit, 1, 525600, 60)),
+    };
+  });
+};
+
+/** Nomor WA ke format 62xxxxxxxxxx; null bila tidak sah. */
+const nomorWa = (x) => {
+  let n = String(x).replace(/\D/g, '');
+  if (n.startsWith('0')) n = `62${n.slice(1)}`;
+  else if (n.startsWith('8')) n = `62${n}`;
+  return /^62\d{8,13}$/.test(n) ? n : null;
+};
+
 exports.getConfig = async (req, res) => {
   try {
     res.json({ success: true, data: { config: await store.getConfig({ segar: true }), defaults: DEFAULT_CONFIG, your_ip: security.bersihkanIp(req.ip) } });
@@ -487,6 +614,11 @@ exports.saveConfig = async (req, res) => {
           : kini.security.blocked_countries || [],
         honeypot: m.security?.honeypot ?? kini.security.honeypot,
         honeypot_block_minutes: angka(m.security?.honeypot_block_minutes, 1, 525600, kini.security.honeypot_block_minutes),
+        aturan_respons: Array.isArray(m.security?.aturan_respons)
+          ? bersihkanAturan(m.security.aturan_respons)
+          : kini.security.aturan_respons || d.security.aturan_respons || [],
+        lonjakan_min: Math.round(angka(m.security?.lonjakan_min, 5, 100000, kini.security.lonjakan_min ?? d.security.lonjakan_min ?? 30)),
+        kritis_min: Math.round(angka(m.security?.kritis_min, 1, 10000, kini.security.kritis_min ?? d.security.kritis_min ?? 5)),
       },
       notifications: {
         push_users: Array.isArray(m.notifications?.push_users)
@@ -495,6 +627,12 @@ exports.saveConfig = async (req, res) => {
         push_min_level: m.notifications?.push_min_level === 'critical' ? 'critical' : 'warning',
         daily_report: m.notifications?.daily_report ?? kini.notifications.daily_report,
         daily_report_hour: Math.round(angka(m.notifications?.daily_report_hour, 0, 23, kini.notifications.daily_report_hour)),
+        wa_aktif: bool(m.notifications?.wa_aktif ?? kini.notifications.wa_aktif),
+        // Nomor tidak sah dibuang diam-diam, sama seperti push_users.
+        wa_nomor: Array.isArray(m.notifications?.wa_nomor)
+          ? [...new Set(m.notifications.wa_nomor.map(nomorWa).filter(Boolean))].slice(0, 10)
+          : kini.notifications.wa_nomor || [],
+        weekly_report: bool(m.notifications?.weekly_report ?? kini.notifications.weekly_report ?? d.notifications.weekly_report),
       },
     };
     // Buang id yang tidak ada atau tidak aktif, tanpa memberi tahu.

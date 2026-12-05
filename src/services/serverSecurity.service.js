@@ -41,7 +41,14 @@ const antrean = [];
 const skorIp = new Map(); // ip → [{ t, s }]
 const banjir = new Map(); // ip → { unauth: [t], nf: [t], login: [t] }
 const blokir = new Map(); // ip → { reason, expires_at, auto }
+const blokirCidr = []; // [{ kunci, versi, basis, prefix, reason, auto, expires_at }] blokir subnet
 const hitunganTipe = []; // [{ t, type }] 1 jam terakhir untuk ringkasan langsung
+const hitunganAturan = new Map(); // `${id aturan}|${kunci cakupan}` → [cap waktu]
+// shortcut: blokir negara sementara hilang saat proses restart, pindahkan ke DB bila perlu bertahan
+const blokNegaraSementara = new Map(); // cc → expires_at (ms)
+const riwayatAturan = []; // 50 tindakan aturan terakhir
+const NEGARA_TERLINDUNG = ['ID'];
+const MAKS_KUNCI_ATURAN = 20000;
 let hitunganSnapshot = 0;
 let started = false;
 
@@ -73,6 +80,75 @@ const diWhitelist = (ip) => {
   });
 };
 
+/* ─────────── CIDR ─────────── */
+
+// IP → { versi, nilai: BigInt } atau null. IPv6 mendukung singkatan "::" dan akhiran IPv4.
+const ipKeBigInt = (ip) => {
+  const t = String(ip || '').trim();
+  if (net.isIPv4(t)) return { versi: 4, nilai: t.split('.').reduce((a, o) => (a << 8n) | BigInt(o), 0n) };
+  if (!net.isIPv6(t)) return null;
+  let teks = t.split('%')[0];
+  const m = teks.match(/^(.*:)(\d+\.\d+\.\d+\.\d+)$/);
+  if (m) {
+    const v4 = ipKeBigInt(m[2]).nilai;
+    teks = `${m[1]}${((v4 >> 16n) & 0xffffn).toString(16)}:${(v4 & 0xffffn).toString(16)}`;
+  }
+  const [kiri, kanan] = teks.split('::');
+  const a = kiri ? kiri.split(':') : [];
+  const b = kanan !== undefined && kanan ? kanan.split(':') : [];
+  const isi = kanan === undefined ? a : [...a, ...Array(8 - a.length - b.length).fill('0'), ...b];
+  return { versi: 6, nilai: isi.reduce((x, h) => (x << 16n) | BigInt(`0x${h}`), 0n) };
+};
+
+const bigIntKeIp = (nilai, versi) => {
+  if (versi === 4) return [24n, 16n, 8n, 0n].map((g) => ((nilai >> g) & 0xffn).toString()).join('.');
+  return Array.from({ length: 8 }, (_, k) => ((nilai >> BigInt((7 - k) * 16)) & 0xffffn).toString(16)).join(':');
+};
+
+/** "1.2.3.77/24" → { versi, basis (BigInt jaringan), prefix, teks "1.2.3.0/24" }; null bila tidak valid. */
+const parseCidr = (s) => {
+  const [alamat, pfx, sisa] = String(s ?? '').trim().split('/');
+  if (sisa !== undefined || !/^\d{1,3}$/.test(pfx || '')) return null;
+  const ip = ipKeBigInt(alamat);
+  if (!ip) return null;
+  const prefix = Number(pfx);
+  const bit = ip.versi === 4 ? 32 : 128;
+  if (prefix > bit || prefix < (ip.versi === 4 ? 16 : 48)) return null;
+  const basis = (ip.nilai >> BigInt(bit - prefix)) << BigInt(bit - prefix);
+  return { versi: ip.versi, basis, prefix, teks: `${bigIntKeIp(basis, ip.versi)}/${prefix}` };
+};
+
+/** Apakah `ip` berada di dalam `cidr` (teks atau hasil parseCidr). */
+const cidrMemuat = (cidr, ip) => {
+  const c = typeof cidr === 'string' ? parseCidr(cidr) : cidr;
+  const a = ipKeBigInt(bersihkanIp(ip));
+  if (!c || !a || a.versi !== c.versi) return false;
+  const geser = BigInt((c.versi === 4 ? 32 : 128) - c.prefix);
+  return (a.nilai >> geser) << geser === c.basis;
+};
+
+// Alasan subnet tidak boleh diblokir (mengunci kantor/jaringan internal), atau null bila aman.
+const alasanSubnetTerlarang = (c) => {
+  const bit = c.versi === 4 ? 32 : 128;
+  const siaran = c.basis | ((1n << BigInt(bit - c.prefix)) - 1n);
+  const jaringanTeks = bigIntKeIp(c.basis, c.versi);
+  if (ipPrivat(jaringanTeks) || ipPrivat(bigIntKeIp(siaran, c.versi))) return 'Subnet mencakup alamat jaringan internal/privat';
+  const octet = c.versi === 4 ? jaringanTeks.split('.').slice(0, c.prefix >= 24 ? 3 : 2).join('.') + '.' : null;
+  const daftar = [...IP_TEPERCAYA, ...(store.getConfigSync().security.whitelist || [])];
+  for (const w of daftar) {
+    const pola = String(w).trim();
+    if (!pola) continue;
+    if (pola.endsWith('*')) {
+      const p = pola.slice(0, -1).toLowerCase();
+      // Konservatif: tolak bila ragu apakah pola whitelist beririsan dengan subnet.
+      if (jaringanTeks.startsWith(p) || (octet && p.startsWith(octet))) return `Subnet beririsan dengan whitelist "${pola}"`;
+    } else if (cidrMemuat(c, pola)) {
+      return `Subnet memuat IP tepercaya/whitelist ${pola}`;
+    }
+  }
+  return null;
+};
+
 /* ─────────────────────────── Blokir ─────────────────────────── */
 
 const muatBlokir = async () => {
@@ -81,40 +157,80 @@ const muatBlokir = async () => {
       'SELECT ip_address, reason, auto, expires_at FROM server_ip_blocklist WHERE expires_at IS NULL OR expires_at > NOW()',
     );
     blokir.clear();
+    blokirCidr.length = 0;
     for (const b of baris) {
-      blokir.set(b.ip_address, { reason: b.reason, auto: !!b.auto, expires_at: b.expires_at ? new Date(b.expires_at) : null });
+      const data = { reason: b.reason, auto: !!b.auto, expires_at: b.expires_at ? new Date(b.expires_at) : null };
+      if (String(b.ip_address).includes('/')) {
+        const c = parseCidr(b.ip_address);
+        if (c) blokirCidr.push({ ...c, kunci: c.teks, ...data });
+      } else {
+        blokir.set(b.ip_address, data);
+      }
     }
   } catch (error) {
     logger.warn(`[ServerSecurity] Gagal memuat blokir IP: ${error.message}`);
   }
 };
 
+const kedaluwarsa = (b, kini = Date.now()) => !!(b.expires_at && b.expires_at.getTime() < kini);
+
 const isBlocked = (ip) => {
   const i = bersihkanIp(ip);
   const b = blokir.get(i);
-  if (!b) return null;
-  if (b.expires_at && b.expires_at.getTime() < Date.now()) {
-    blokir.delete(i);
-    return null;
+  if (b) {
+    if (kedaluwarsa(b)) {
+      blokir.delete(i);
+    } else {
+      return { ...b, kunci: i };
+    }
   }
-  return b;
+  if (!blokirCidr.length) return null;
+  const kini = Date.now();
+  for (let k = blokirCidr.length - 1; k >= 0; k -= 1) if (kedaluwarsa(blokirCidr[k], kini)) blokirCidr.splice(k, 1);
+  const e = blokirCidr.find((c) => cidrMemuat(c, i));
+  return e ? { reason: e.reason, auto: e.auto, expires_at: e.expires_at, kunci: e.kunci } : null;
 };
 
 const blockIp = async ({ ip, reason, minutes = null, auto = false, by = null }) => {
-  const i = bersihkanIp(ip);
-  if (!net.isIP(i)) throw new Error('Alamat IP tidak valid');
+  const cidr = String(ip || '').includes('/');
+  let kunci;
+  let c = null;
+  if (cidr) {
+    c = parseCidr(ip);
+    if (!c) throw new Error('Subnet tidak valid (IPv4 /16–/32, IPv6 /48–/128)');
+    const larangan = alasanSubnetTerlarang(c);
+    if (larangan) throw new Error(`Subnet ${c.teks} ditolak: ${larangan}. Memblokirnya bisa mengunci pegawai.`);
+    kunci = c.teks;
+  } else {
+    kunci = bersihkanIp(ip);
+    if (!net.isIP(kunci)) throw new Error('Alamat IP tidak valid');
+  }
   const expires = minutes ? new Date(Date.now() + minutes * 60000) : null;
   await store.execute(
     `INSERT INTO server_ip_blocklist (ip_address, reason, auto, expires_at, created_by)
      VALUES (?, ?, ?, ?, ?)
      ${saatBentrok(['ip_address'], ['reason', 'auto', 'expires_at', 'created_by'])}, created_at = NOW()`,
-    i, String(reason || '').slice(0, 500), !!auto, expires, by,
+    kunci, String(reason || '').slice(0, 500), !!auto, expires, by,
   );
-  blokir.set(i, { reason, auto, expires_at: expires });
-  return { ip: i, expires_at: expires };
+  if (c) {
+    const lama = blokirCidr.findIndex((x) => x.kunci === kunci);
+    if (lama >= 0) blokirCidr.splice(lama, 1);
+    blokirCidr.push({ ...c, kunci, reason, auto, expires_at: expires });
+  } else {
+    blokir.set(kunci, { reason, auto, expires_at: expires });
+  }
+  return { ip: kunci, expires_at: expires };
 };
 
 const unblockIp = async (ip) => {
+  if (String(ip || '').includes('/')) {
+    const c = parseCidr(ip);
+    if (!c) throw new Error('Subnet tidak valid (IPv4 /16–/32, IPv6 /48–/128)');
+    await store.execute('DELETE FROM server_ip_blocklist WHERE ip_address = ?', c.teks);
+    const k = blokirCidr.findIndex((x) => x.kunci === c.teks);
+    if (k >= 0) blokirCidr.splice(k, 1);
+    return;
+  }
   const i = bersihkanIp(ip);
   await store.execute('DELETE FROM server_ip_blocklist WHERE ip_address = ?', i);
   blokir.delete(i);
@@ -122,7 +238,9 @@ const unblockIp = async (ip) => {
 };
 
 const catatHitBlokir = (ip) => {
-  store.execute('UPDATE server_ip_blocklist SET hits = hits + 1 WHERE ip_address = ?', bersihkanIp(ip)).catch(() => {});
+  // Kunci dari isBlocked: bisa IP itu sendiri atau subnet yang memuatnya.
+  const kunci = isBlocked(ip)?.kunci || bersihkanIp(ip);
+  store.execute('UPDATE server_ip_blocklist SET hits = hits + 1 WHERE ip_address = ?', kunci).catch(() => {});
 };
 
 const listBlocklist = async () => {
@@ -142,6 +260,86 @@ const skorSaatIni = (ip) => {
   const daftar = (skorIp.get(ip) || []).filter((x) => x.t >= batas);
   skorIp.set(ip, daftar);
   return daftar.reduce((t, x) => t + x.s, 0);
+};
+
+/* ─────────────────── Aturan respons otomatis ─────────────────── */
+
+const subnet24 = (ip) => (net.isIPv4(ip) ? `${ip.split('.').slice(0, 3).join('.')}.0/24` : null);
+
+/** Catat satu kejadian untuk kunci aturan; true bila ambang tercapai (larik dikosongkan). Murni terhadap `peta`. */
+const hitAturan = (peta, aturan, kunciCakupan, kini = Date.now()) => {
+  const kunci = `${aturan.id}|${kunciCakupan}`;
+  if (!peta.has(kunci) && peta.size >= MAKS_KUNCI_ATURAN) peta.delete(peta.keys().next().value);
+  const batas = kini - (Number(aturan.jendela_menit) || 10) * 60000;
+  const daftar = (peta.get(kunci) || []).filter((t) => t >= batas);
+  daftar.push(kini);
+  if (daftar.length >= Number(aturan.ambang)) {
+    peta.set(kunci, []);
+    return true;
+  }
+  peta.set(kunci, daftar);
+  return false;
+};
+
+const negaraSementaraAktif = () => {
+  const kini = Date.now();
+  for (const [cc, exp] of blokNegaraSementara) if (exp <= kini) blokNegaraSementara.delete(cc);
+  return [...blokNegaraSementara.keys()];
+};
+
+const sudahDiblokir = (cakupan, sasaran) => {
+  if (cakupan === 'ip') return !!isBlocked(sasaran);
+  if (cakupan === 'subnet') return blokirCidr.some((c) => c.kunci === sasaran && !kedaluwarsa(c));
+  return negaraSementaraAktif().includes(sasaran) || (store.getConfigSync().security.blocked_countries || []).includes(sasaran);
+};
+
+const tindakAturan = (aturan, cakupan, sasaran, ip) => {
+  const menit = Math.max(1, Number(aturan.durasi_menit) || 60);
+  const alasan = `Aturan "${aturan.nama}": ${aturan.ambang} kejadian/${aturan.jendela_menit} mnt dari ${sasaran} → blokir ${menit} mnt`;
+  const selesai = () => {
+    riwayatAturan.push({ t: new Date().toISOString(), id: aturan.id, nama: aturan.nama, cakupan, sasaran, durasi_menit: menit });
+    if (riwayatAturan.length > 50) riwayatAturan.shift();
+    recordEvent({ ip, type: 'auto_blocked', detail: alasan, source: 'app' });
+    const kunciAlert = `aturan:${aturan.id}:${sasaran}`;
+    alerts.raise(kunciAlert, {
+      level: 'warning',
+      kategori: 'keamanan',
+      title: `Aturan respons: ${aturan.nama}`,
+      message: alasan,
+      sebab: `Aturan respons otomatis "${aturan.nama}" terpenuhi oleh ${sasaran}.`,
+      dampak: 'Belum ada tanda serangan berhasil; permintaan berikutnya dari sasaran ditolak.',
+      mitigasi: `Sasaran (${cakupan}) diblokir otomatis ${menit} menit.`,
+      wa: true,
+    });
+    setTimeout(() => alerts.clear(kunciAlert), 15 * 60000).unref();
+  };
+  if (cakupan === 'negara') {
+    blokNegaraSementara.set(sasaran, Date.now() + menit * 60000);
+    selesai();
+    return;
+  }
+  blockIp({ ip: sasaran, reason: alasan, minutes: menit, auto: true, by: 'aturan' })
+    .then(selesai)
+    .catch((e) => logger.warn(`[ServerSecurity] Aturan "${aturan.nama}" gagal memblokir ${sasaran}: ${e.message}`));
+};
+
+const evaluasiAturan = (ip, type, source) => {
+  if (source === 'wazuh' || ip === 'unknown' || ipPrivat(ip) || diWhitelist(ip)) return;
+  const daftar = store.getConfigSync().security.aturan_respons;
+  if (!Array.isArray(daftar) || !daftar.length) return;
+  for (const aturan of daftar) {
+    if (!aturan || !aturan.aktif || !(Number(aturan.ambang) > 0)) continue;
+    if (Array.isArray(aturan.jenis) && aturan.jenis.length && !aturan.jenis.includes(type)) continue;
+    let sasaran = null;
+    if (aturan.cakupan === 'ip') sasaran = ip;
+    else if (aturan.cakupan === 'subnet') sasaran = subnet24(ip);
+    else if (aturan.cakupan === 'negara') {
+      const cc = geo.dariCache?.(ip)?.cc;
+      sasaran = cc && !NEGARA_TERLINDUNG.includes(cc) ? cc : null;
+    }
+    if (!sasaran || sudahDiblokir(aturan.cakupan, sasaran)) continue;
+    if (hitAturan(hitunganAturan, aturan, sasaran)) tindakAturan(aturan, aturan.cakupan, sasaran, ip);
+  }
 };
 
 const recordEvent = ({
@@ -171,6 +369,8 @@ const recordEvent = ({
   // Honeypot memblokir sendiri; menghitungnya ke skor akan memicu blokir
   // otomatis kedua yang menimpa durasinya.
   if (['blocked_request', 'auto_blocked', 'geo_blocked', 'honeypot'].includes(type)) return;
+
+  try { evaluasiAturan(i, type, source); } catch (e) { logger.warn(`[ServerSecurity] Evaluasi aturan gagal: ${e.message}`); }
 
   // Skor & blokir otomatis.
   const daftar = skorIp.get(i) || [];
@@ -486,7 +686,7 @@ const getSummary = async (rentang = '24h') => {
       score: skorSaatIni(bersihkanIp(r.ip_address)),
     })),
     top_paths: topPath,
-    blocked_count: blokir.size,
+    blocked_count: blokir.size + blokirCidr.length,
     event_types: EVENT_TYPES,
     system_logs: statusLogSistem(),
   };
@@ -637,7 +837,7 @@ const getTimeline = async (opsi = {}) => {
 
 /** Negara yang sedang diblokir untuk IP ini (kode ISO), atau null. */
 const negaraDiblokir = (ip) => {
-  const daftar = store.getConfigSync().security.blocked_countries || [];
+  const daftar = [...(store.getConfigSync().security.blocked_countries || []), ...negaraSementaraAktif()];
   if (!daftar.length) return null;
   const i = bersihkanIp(ip);
   if (ipPrivat(i) || diWhitelist(i)) return null;
@@ -649,26 +849,137 @@ const negaraDiblokir = (ip) => {
   return g.cc && daftar.includes(g.cc) ? g.cc : null;
 };
 
+// Ukuran ember (detik) & jumlah untuk sikat waktu, per preset.
+const EMBER = { '1h': [60, 60], '24h': [900, 96], '7d': [7200, 84], '30d': [28800, 90] };
+
+/** Histogram kejadian atas seluruh preset (berakhir sekarang); indeks 0 = ember tertua. */
+const getHistogram = async (range, kini) => {
+  const [ember, jumlah] = EMBER[range] || EMBER['24h'];
+  const baris = await store.query(
+    `SELECT FLOOR(EXTRACT(EPOCH FROM (NOW() - created_at)) / ?)::int AS i,
+            COUNT(*)::int AS n,
+            COUNT(*) FILTER (WHERE severity IN ('critical','high'))::int AS serius
+       FROM server_security_events
+      WHERE created_at >= NOW() - make_interval(secs => ?::float8) AND event_type <> 'blocked_request'
+      GROUP BY 1`,
+    ember,
+    ember * jumlah,
+  );
+  const n = new Array(jumlah).fill(0);
+  const serius = new Array(jumlah).fill(0);
+  for (const b of baris) {
+    const k = jumlah - 1 - Number(b.i);
+    if (k < 0 || k >= jumlah) continue;
+    n[k] = Number(b.n);
+    serius[k] = Number(b.serius);
+  }
+  return { ember_detik: ember, sampai: new Date(kini).toISOString(), n, serius };
+};
+
+// Cache pembanding: tren periode lalu tidak perlu segar tiap polling.
+const cachePembanding = new Map();
+const TTL_PEMBANDING = 5 * 60 * 1000;
+const MAKS_PEMBANDING = 20;
+
+/** Periode sebelumnya sepanjang jendela yang sama: ringkasan, tren negara, titik hantu. */
+const getPembanding = async ({ awal, akhir, kini = Date.now(), kunci }) => {
+  const kc = kunci ? `p:${kunci}` : `k:${awal}|${akhir}`;
+  const ada = cachePembanding.get(kc);
+  if (ada && kini - ada.t < TTL_PEMBANDING) return ada.data;
+
+  const dur = akhir - awal;
+  const dtk = (t) => (kini - t) / 1000;
+  const lalu = [dtk(awal - dur), dtk(awal)];
+  const sekarang = [dtk(awal), dtk(akhir)];
+  const rentang = (a) => `${a}.created_at >= NOW() - make_interval(secs => ?::float8) AND ${a}.created_at <= NOW() - make_interval(secs => ?::float8)
+        AND ${a}.event_type <> 'blocked_request'`;
+  const ringkas = (p) => store.query(
+    `SELECT COUNT(*)::int AS kejadian, COUNT(DISTINCT e.ip_address)::int AS penyerang,
+            COUNT(*) FILTER (WHERE e.severity IN ('critical','high'))::int AS serius
+       FROM server_security_events e WHERE ${rentang('e')}`,
+    ...p,
+  );
+  const ringkasNegara = (p) => store.query(
+    `SELECT COUNT(DISTINCT g.country_code)::int AS n FROM server_security_events e
+       JOIN server_ip_geo g ON g.ip_address = e.ip_address
+      WHERE ${rentang('e')} AND g.country_code IS NOT NULL`,
+    ...p,
+  );
+
+  const [[rLalu], [rKini]] = await Promise.all([ringkas(lalu), ringkas(sekarang)]);
+  let negara = [];
+  let titik = [];
+  let nLalu = 0;
+  let nKini = 0;
+  try {
+    let a;
+    let b;
+    [[a], [b], negara, titik] = await Promise.all([
+      ringkasNegara(lalu),
+      ringkasNegara(sekarang),
+      store.query(
+        `SELECT g.country_code AS cc,
+                COUNT(*) FILTER (WHERE e.created_at >= NOW() - make_interval(secs => ?::float8))::int AS n,
+                COUNT(*) FILTER (WHERE e.created_at <  NOW() - make_interval(secs => ?::float8))::int AS n_lalu
+           FROM server_security_events e JOIN server_ip_geo g ON g.ip_address = e.ip_address
+          WHERE e.created_at >= NOW() - make_interval(secs => ?::float8) AND e.created_at <= NOW() - make_interval(secs => ?::float8)
+            AND e.event_type <> 'blocked_request' AND g.country_code IS NOT NULL
+          GROUP BY g.country_code ORDER BY n DESC, n_lalu DESC LIMIT 30`,
+        dtk(awal), dtk(awal), dtk(awal - dur), dtk(akhir),
+      ),
+      store.query(
+        `SELECT e.ip_address AS ip, COUNT(*)::int AS n, MAX(g.lat) AS lat, MAX(g.lon) AS lon, MAX(g.country_code) AS cc
+           FROM server_security_events e JOIN server_ip_geo g ON g.ip_address = e.ip_address
+          WHERE ${rentang('e')} AND g.lat IS NOT NULL
+          GROUP BY e.ip_address ORDER BY n DESC LIMIT 150`,
+        ...lalu,
+      ),
+    ]);
+    nLalu = a.n;
+    nKini = b.n;
+  } catch (error) {
+    // Tabel geo belum ada (belum pernah ada lookup) → tanpa negara/titik.
+    if (!/server_ip_geo/.test(error.message)) throw error;
+  }
+
+  const data = {
+    dari: new Date(awal - dur).toISOString(),
+    sampai: new Date(awal).toISOString(),
+    ringkasan: { ...rLalu, negara: nLalu },
+    ringkasan_kini: { ...rKini, negara: nKini },
+    negara: negara.map((x) => ({ cc: x.cc, n: Number(x.n), n_lalu: Number(x.n_lalu) })),
+    titik: titik.map((x) => ({ ip: x.ip, n: Number(x.n), lat: Number(x.lat), lon: Number(x.lon), cc: x.cc })),
+  };
+  if (cachePembanding.size >= MAKS_PEMBANDING) cachePembanding.delete(cachePembanding.keys().next().value);
+  cachePembanding.set(kc, { t: kini, data });
+  return data;
+};
+
 /**
  * Titik-titik untuk globe: IP penyerang (kejadian keamanan) beserta lokasinya,
  * ringkasan per negara, dan IP pengunjung teratas dari statistik trafik.
  */
-const getGeoMap = async ({ range = '24h', visitors = [] } = {}) => {
+const getGeoMap = async ({ range = '24h', dari, sampai, visitors = [] } = {}) => {
   await flush();
-  const jam = RENTANG[range] || 24;
-  const baris = await store.query(
+  const kini = Date.now();
+  const { awal, akhir } = rentangReplay({ range, dari, sampai }, kini);
+  const kustom = !!(dari || sampai);
+  const [baris, histogram, pembanding] = await Promise.all([store.query(
     `SELECT ip_address, COUNT(*) AS n, MAX(created_at) AS last_seen,
             SUM(CASE WHEN severity = 'critical' THEN 1 ELSE 0 END) AS critical, SUM(CASE WHEN severity = 'high' THEN 1 ELSE 0 END) AS high,
             ${gabungTeks('event_type', { distinct: true, urut: 'event_type' })} AS types,
             ${gabungTeks('source', { distinct: true, urut: 'source' })} AS sources
        FROM server_security_events
-      WHERE created_at >= NOW() - ${selang(jam, 'HOUR')} AND event_type <> 'blocked_request'
+      WHERE created_at >= NOW() - make_interval(secs => ?::float8) AND created_at <= NOW() - make_interval(secs => ?::float8)
+        AND event_type <> 'blocked_request'
       GROUP BY ip_address ORDER BY (SUM(CASE WHEN severity IN ('critical','high') THEN 1 ELSE 0 END) * 10 + COUNT(*)) DESC LIMIT 400`,
-  );
+    (kini - awal) / 1000,
+    (kini - akhir) / 1000,
+  ), getHistogram(range, kini), getPembanding({ awal, akhir, kini, kunci: kustom ? null : range })]);
   const ipPengunjung = visitors.map((v) => bersihkanIp(v.ip)).filter((i) => !ipPrivat(i));
   const lokasi = await geo.resolveMany([...baris.map((b) => bersihkanIp(b.ip_address)), ...ipPengunjung]);
 
-  const blokNegara = store.getConfigSync().security.blocked_countries || [];
+  const blokNegara = [...(store.getConfigSync().security.blocked_countries || []), ...negaraSementaraAktif()];
   const negara = new Map();
   let tanpaLokasi = 0;
   const attackers = [];
@@ -706,15 +1017,91 @@ const getGeoMap = async ({ range = '24h', visitors = [] } = {}) => {
     .map((v) => ({ ip: bersihkanIp(v.ip), count: v.count, errors: v.errors, last: v.last, geo: lokasi[bersihkanIp(v.ip)] || null }))
     .filter((v) => v.geo && v.geo.lat !== null);
 
+  // Kampanye: kelompok IP berbeda dari subnet /24 atau ASN yang sama.
+  const kelompok = new Map();
+  for (const at of attackers) {
+    if (at.private || diWhitelist(at.ip)) continue;
+    const g = lokasi[at.ip] || null;
+    const kunciKel = [];
+    const s24 = subnet24(at.ip);
+    if (s24) kunciKel.push([s24, 'subnet', null]);
+    if (g?.asn) kunciKel.push([String(g.asn).trim().split(/\s+/)[0], 'asn', String(g.asn)]);
+    for (const [kunci, jenis, label] of kunciKel) {
+      const k = `${jenis}|${kunci}`;
+      const e = kelompok.get(k) || { kunci, jenis, label, daftar: [] };
+      e.daftar.push(at);
+      kelompok.set(k, e);
+    }
+  }
+  const kampanye = [...kelompok.values()]
+    .filter((e) => e.daftar.length >= 3)
+    .map((e) => {
+      const urut = [...e.daftar].sort((x, y) => y.n - x.n);
+      return {
+        kunci: e.kunci,
+        jenis: e.jenis,
+        label: e.jenis === 'subnet' ? (urut.map((x) => lokasi[x.ip]?.isp).find(Boolean) || null) : e.label,
+        ips: urut.slice(0, 50).map((x) => x.ip),
+        jumlah_ip: urut.length,
+        n: urut.reduce((t, x) => t + x.n, 0),
+        serius: urut.reduce((t, x) => t + x.critical + x.high, 0),
+        negara: [...new Set(urut.map((x) => lokasi[x.ip]?.cc).filter(Boolean))],
+        diblokir: e.jenis === 'subnet' ? sudahDiblokir('subnet', e.kunci) : false,
+        ip_belum_diblokir: urut.filter((x) => !x.blocked).length,
+      };
+    })
+    .sort((x, y) => y.serius - x.serius || y.n - x.n)
+    .slice(0, 20);
+
   return {
     range,
+    dari: kustom ? new Date(awal).toISOString() : null,
+    sampai: kustom ? new Date(akhir).toISOString() : null,
+    histogram,
+    pembanding,
     attackers,
+    kampanye,
+    blocked_countries_sementara: [...blokNegaraSementara].map(([cc, exp]) => ({ cc, expires_at: new Date(exp).toISOString() })),
     countries: [...negara.values()].sort((a, b) => b.serius - a.serius || b.events - a.events),
     visitors: visitorsGeo,
     unresolved: tanpaLokasi,
     blocked_countries: store.getConfigSync().security.blocked_countries || [],
     geo: geo.status(),
   };
+};
+
+/* ─────────────────────────── Heatmap sasaran ─────────────────────────── */
+
+/** Path → bentuk umum: tanpa query/fragmen, segmen angka/UUID/hex panjang → ":id", maks 80 karakter. */
+const normalisasiPath = (p) => String(p ?? '')
+  .split(/[?#]/)[0]
+  .split('/')
+  .map((seg) => (/^\d+$/.test(seg) || /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(seg) || /^[0-9a-f]{16,}$/i.test(seg) ? ':id' : seg))
+  .join('/')
+  .slice(0, 80);
+
+/** Path sasaran × jam (WIB) untuk heatmap. '1h' diperlakukan sebagai '24h'. */
+const getHeatmap = async ({ range = '7d' } = {}) => {
+  await flush();
+  const jam = range === '1h' ? 24 : (RENTANG[range] || 168);
+  const baris = await store.query(
+    `SELECT path, MOD(CAST(FLOOR((${epochDetik('created_at')} + 25200) / 3600) AS BIGINT), 24) AS jam, COUNT(*) AS n,
+            SUM(CASE WHEN severity IN ('critical','high') THEN 1 ELSE 0 END) AS serius
+       FROM server_security_events
+      WHERE created_at >= NOW() - ${selang(jam, 'HOUR')} AND path IS NOT NULL AND event_type NOT IN ('blocked_request')
+      GROUP BY path, jam ORDER BY n DESC LIMIT 20000`,
+  );
+  const peta = new Map();
+  for (const r of baris) {
+    const kunci = normalisasiPath(r.path);
+    const e = peta.get(kunci) || { path: kunci, total: 0, serius: 0, per_jam: Array(24).fill(0) };
+    const n = Number(r.n) || 0;
+    e.total += n;
+    e.serius += Number(r.serius) || 0;
+    e.per_jam[Number(r.jam)] += n;
+    peta.set(kunci, e);
+  }
+  return { range, baris: [...peta.values()].sort((x, y) => y.total - x.total).slice(0, 12) };
 };
 
 const listEvents = async ({ page = 1, limit = 50, type, severity, ip, source, q, range = '7d', since_id: sejakId }) => {
@@ -755,6 +1142,78 @@ const hapusSemuaKejadian = async () => {
   hitunganTipe.length = 0;
 };
 
+/* ─────────────────────── Lonjakan & serangan kritis ─────────────────────── */
+
+/** Murni: hitung lonjakan 60 dtk terakhir vs rata-rata 15 menit sebelumnya, dan kejadian kritis 5 menit. */
+const nilaiLonjakan = (daftar, kini, cfg = {}) => {
+  let c1 = 0;
+  let sebelum = 0;
+  let kritis5 = 0;
+  for (const x of daftar) {
+    if (x.type === 'blocked_request') continue;
+    if (x.t >= kini - 60000) c1 += 1;
+    else if (x.t >= kini - 16 * 60000) sebelum += 1;
+    if (x.severity === 'critical' && x.t >= kini - 5 * 60000) kritis5 += 1;
+  }
+  const rata = sebelum / 15;
+  return {
+    c1,
+    rata,
+    lonjak: c1 >= Math.max(cfg.lonjakan_min ?? 30, 3 * rata),
+    kritis5,
+    kritis: kritis5 >= (cfg.kritis_min ?? 5),
+  };
+};
+
+const terakhirAktif = { lonjakan: 0, kritis: 0 };
+
+const periksaLonjakan = () => {
+  const kini = Date.now();
+  const n = nilaiLonjakan(hitunganTipe, kini, store.getConfigSync().security);
+  if (n.lonjak) {
+    terakhirAktif.lonjakan = kini;
+    alerts.raise('keamanan:lonjakan', {
+      level: 'critical',
+      kategori: 'keamanan',
+      title: 'Lonjakan serangan',
+      message: `${n.c1} kejadian dalam 1 menit (biasanya ${n.rata.toFixed(1)}/menit)`,
+      sebab: 'Jumlah kejadian keamanan per menit melonjak jauh di atas kebiasaan — indikasi pemindaian massal atau serangan terkoordinasi.',
+      dampak: 'Beban server naik dan peluang serangan berhasil membesar bila berlanjut.',
+      mitigasi: 'WAF, blokir otomatis, dan honeypot tetap aktif. Periksa peta ancaman, lalu blokir subnet/negara pelaku bila perlu.',
+      wa: true,
+    });
+  } else if (terakhirAktif.lonjakan && kini - terakhirAktif.lonjakan >= 10 * 60000) {
+    terakhirAktif.lonjakan = 0;
+    alerts.clear('keamanan:lonjakan');
+  }
+  if (n.kritis) {
+    terakhirAktif.kritis = kini;
+    alerts.raise('keamanan:kritis', {
+      level: 'critical',
+      kategori: 'keamanan',
+      title: 'Serangan kritis beruntun',
+      message: `${n.kritis5} kejadian berkeparahan kritis dalam 5 menit terakhir`,
+      sebab: 'Beberapa serangan berkeparahan kritis (mis. injeksi/penelusuran berkas) terdeteksi beruntun.',
+      dampak: 'Bila ada celah, data atau server bisa terkompromi.',
+      mitigasi: 'Permintaan anonim berpola serangan ditolak WAF dan pelaku diblokir otomatis. Tinjau kejadian kritis di halaman Keamanan.',
+      wa: true,
+    });
+  } else if (terakhirAktif.kritis && kini - terakhirAktif.kritis >= 10 * 60000) {
+    terakhirAktif.kritis = 0;
+    alerts.clear('keamanan:kritis');
+  }
+};
+
+const pangkasAturan = () => {
+  const kini = Date.now();
+  const daftar = store.getConfigSync().security.aturan_respons || [];
+  for (const [kunci, arr] of hitunganAturan) {
+    const a = daftar.find((x) => String(x.id) === kunci.split('|')[0]);
+    const jendela = (a ? Number(a.jendela_menit) || 10 : 0) * 60000;
+    if (!arr.length || arr[arr.length - 1] < kini - jendela) hitunganAturan.delete(kunci);
+  }
+};
+
 const start = () => {
   if (started) return;
   started = true;
@@ -762,6 +1221,9 @@ const start = () => {
   muatBlokir();
   setInterval(() => flush(), 5000).unref();
   setInterval(() => muatBlokir(), 60 * 1000).unref();
+  setInterval(() => {
+    try { periksaLonjakan(); pangkasAturan(); } catch (e) { logger.warn(`[ServerSecurity] Periksa lonjakan gagal: ${e.message}`); }
+  }, 60 * 1000).unref();
   setInterval(() => pindaiLogSistem(), 60 * 1000).unref();
   setInterval(() => bersihkanLama(), 6 * 60 * 60 * 1000).unref();
   setInterval(() => {
@@ -783,6 +1245,12 @@ module.exports = {
   onResponse,
   onLoginFailed,
   isBlocked,
+  parseCidr,
+  cidrMemuat,
+  getHeatmap,
+  normalisasiPath,
+  getAturanRiwayat: () => [...riwayatAturan],
+  nilaiLonjakan,
   catatHitBlokir,
   blockIp,
   unblockIp,
@@ -790,6 +1258,7 @@ module.exports = {
   getSummary,
   listEvents,
   getGeoMap,
+  getPembanding,
   getTimeline,
   rentangReplay,
   negaraDiblokir,

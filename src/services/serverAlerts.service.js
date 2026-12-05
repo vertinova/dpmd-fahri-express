@@ -58,7 +58,43 @@ const kirimPush = async (peringatan) => {
   }
 };
 
-const raise = (key, { level = 'warning', title, message, value = null, kategori = 'sistem', sebab = null, dampak = null, mitigasi = null }) => {
+/* ─────────────────────────── Kanal WhatsApp ─────────────────────────── */
+
+const JEDA_WA_MS = 30 * 60 * 1000;
+const MAKS_WA_PER_JAM = 10;
+const terakhirWa = new Map(); // key → ms
+const kirimanWa = []; // ms tiap pesan WA dalam jam terakhir (jendela geser)
+
+const waktuWib = () => `${new Intl.DateTimeFormat('id-ID', { timeZone: 'Asia/Jakarta', day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date())} WIB`;
+
+/** Kirim teks ke semua notifications.wa_nomor, tanpa throttle. */
+const kirimWaLangsung = async (teks) => {
+  const nomor = store.getConfigSync().notifications?.wa_nomor || [];
+  const hasil = { terkirim: 0, gagal: [] };
+  for (const n of nomor) {
+    try {
+      await require('./waAi.service').kirimTeks(`${n}@c.us`, teks); // malas: hindari siklus
+      hasil.terkirim += 1;
+    } catch (e) {
+      hasil.gagal.push({ nomor: n, pesan: e.message });
+    }
+  }
+  return hasil;
+};
+
+const kirimWa = async (p) => {
+  const sekarang = Date.now();
+  if (sekarang - (terakhirWa.get(p.key) || 0) < JEDA_WA_MS) return;
+  while (kirimanWa.length && sekarang - kirimanWa[0] > 3600e3) kirimanWa.shift();
+  if (kirimanWa.length >= MAKS_WA_PER_JAM) return;
+  terakhirWa.set(p.key, sekarang);
+  kirimanWa.push(sekarang);
+  const teks = `🚨 *${p.title}*\n${p.message}${p.mitigasi ? `\nTindakan: ${p.mitigasi}` : ''}\n${waktuWib()}\nPeta: https://dpmd.bogorkab.go.id/superadmin/server?tab=peta-ancaman`;
+  const hasil = await kirimWaLangsung(teks);
+  hasil.gagal.forEach((g) => logger.warn(`[ServerAlerts] WA ke ${g.nomor} gagal: ${g.pesan}`));
+};
+
+const raise = (key, { level = 'warning', title, message, value = null, kategori = 'sistem', sebab = null, dampak = null, mitigasi = null, wa = false }) => {
   const ada = aktif.get(key);
   if (ada) {
     ada.message = message;
@@ -75,6 +111,10 @@ const raise = (key, { level = 'warning', title, message, value = null, kategori 
   if (riwayat.length > 200) riwayat.pop();
   logger.warn(`[ServerAlerts] ${level.toUpperCase()} ${title}: ${message}`);
   kirimPush(baru);
+  const n = store.getConfigSync().notifications || {};
+  if ((wa === true || level === 'critical') && kategori === 'keamanan' && n.wa_aktif && (n.wa_nomor || []).length) {
+    kirimWa(baru).catch((e) => logger.warn(`[ServerAlerts] WA gagal: ${e.message}`));
+  }
   return baru;
 };
 
@@ -141,6 +181,7 @@ module.exports = {
   clear,
   periksa,
   evaluasiMetrik,
+  kirimWaLangsung,
   getActive: () => {
     const urutan = { critical: 0, warning: 1, info: 2 };
     return [...aktif.values()].sort((x, y) => (urutan[x.level] ?? 3) - (urutan[y.level] ?? 3));

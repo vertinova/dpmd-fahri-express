@@ -710,6 +710,7 @@ function startServer() {
     try {
       require('./services/serverMetrics.service').start();
       require('./services/serverSecurity.service').start();
+      require('./services/laporanKeamanan.service').start();
       require('./services/serverStorage.service').start();
       require('./services/serverApps.service').start();
       require('./services/serverProxmox.service').start();

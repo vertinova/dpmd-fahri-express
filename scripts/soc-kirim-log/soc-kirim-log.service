@@ -1,0 +1,13 @@
+[Unit]
+Description=Kirim percobaan login SSH ke SOC DPMD
+After=network-online.target systemd-journald.service
+
+[Service]
+EnvironmentFile=/etc/default/soc-kirim-log
+ExecStart=/usr/local/bin/soc-kirim-log.sh
+Restart=always
+RestartSec=10
+Nice=10
+
+[Install]
+WantedBy=multi-user.target

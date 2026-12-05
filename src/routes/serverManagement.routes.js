@@ -37,8 +37,15 @@ router.post('/security/blocklist', c.blockIp);
 router.post('/security/blocklist/bulk', c.blockBulk);
 router.get('/security/geo', c.securityGeo);
 router.get('/security/timeline', c.securityTimeline);
+router.get('/security/heatmap', c.securityHeatmap);
+router.get('/security/aturan/riwayat', c.securityAturanRiwayat);
+router.post('/security/analisis/:ip', c.securityAnalisis);
+router.get('/security/laporan', c.laporanKeamanan);
+router.get('/security/laporan/arsip', c.laporanArsip);
+router.get('/security/laporan/arsip/:nama', c.laporanArsipUnduh);
 router.get('/audit', c.audit);
 router.get('/security/geo/:ip', c.geoLookup);
+router.delete('/security/blocklist', c.unblockIp); // CIDR lewat ?ip=
 router.delete('/security/blocklist/:ip', c.unblockIp);
 
 router.get('/traffic', c.traffic);
@@ -75,6 +82,7 @@ router.get('/posture', c.posture);
 router.get('/notifications/recipients', c.notificationRecipients);
 router.get('/notifications/users', c.notificationUsers);
 router.post('/notifications/test', c.testNotification);
+router.post('/notifications/wa/uji', c.testWa);
 
 router.get('/soc/ringkasan', c.socRingkasan);
 router.get('/soc/insiden', c.socDaftar);

@@ -71,6 +71,12 @@ const DEFAULT_CONFIG = {
     // langsung diblokir tanpa menunggu skor terkumpul.
     honeypot: true,
     honeypot_block_minutes: 1440,
+    // Aturan respons otomatis: [{ id, nama, aktif, jenis: [event_type], ambang, jendela_menit, cakupan: 'ip'|'subnet'|'negara', durasi_menit }].
+    aturan_respons: [],
+    // Minimal kejadian per menit agar dianggap lonjakan serangan.
+    lonjakan_min: 30,
+    // Minimal kejadian kritis dalam 5 menit untuk peringatan "serangan kritis beruntun".
+    kritis_min: 5,
   },
   // Monitor uptime: [{ name, url }]. Kosong = daftar bawaan (lihat
   // serverApps.service.js → defaultMonitors).
@@ -84,6 +90,12 @@ const DEFAULT_CONFIG = {
     daily_report: false,
     // Jam kirim laporan harian (WIB, 0-23).
     daily_report_hour: 7,
+    // Kirim peringatan penting lewat WhatsApp.
+    wa_aktif: false,
+    // Nomor penerima WhatsApp (format 62xxx).
+    wa_nomor: [],
+    // Kirim laporan keamanan mingguan.
+    weekly_report: true,
   },
 };
 
