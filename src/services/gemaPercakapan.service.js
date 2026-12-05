@@ -30,7 +30,7 @@
 const logger = require('../utils/logger');
 
 /** Percakapan dilupakan setelah sekian lama tidak disentuh. */
-const UMUR_MS = 30 * 60 * 1000;
+const UMUR_MS = 2 * 60 * 60 * 1000;
 
 /**
  * Berapa GILIRAN PENGGUNA terakhir yang dipertahankan.
@@ -38,10 +38,16 @@ const UMUR_MS = 30 * 60 * 1000;
  * Dipotong per giliran, bukan per pesan, karena satu giliran bisa berisi
  * beberapa pesan yang tidak boleh terpisah: tool_calls di pesan asisten
  * WAJIB diikuti pesan role 'tool' pasangannya. Memotong di tengah pasangan
- * itu membuat server model menolak seluruh permintaan. Nilainya kecil (6)
- * supaya prompt tetap ringan di model lokal.
+ * itu membuat server model menolak seluruh permintaan. Nilainya 12; selain itu
+ * ada ANGGARAN_KARAKTER agar muat di konteks model lokal.
  */
-const GILIRAN_DISIMPAN = 6;
+const GILIRAN_DISIMPAN = 12;
+
+/**
+ * Anggaran ukuran riwayat (karakter JSON, ±8 rb token). Konteks per slot llama-server 16.384 token;
+ * prompt sistem + definisi alat ±5 rb token dan jawaban 1,5 rb token juga harus muat.
+ */
+const ANGGARAN_KARAKTER = 28000;
 
 /** Batas jumlah percakapan hidup, supaya memori tidak tumbuh tanpa batas. */
 const MAKS_PERCAKAPAN = 500;
@@ -79,18 +85,33 @@ const awalGiliran = (pesan) => pesan?.role === 'user' && typeof pesan.content ==
  * Hasil alat dari giliran lama dikosongkan: angkanya sudah terucap di jawaban
  * asisten, dan baris mentahnya hanya menggemukkan prompt.
  */
-const pangkas = (pesan) => {
+const pangkas = (pesan, sisakan = 0) => {
 	const awal = [];
 	pesan.forEach((p, i) => { if (awalGiliran(p)) awal.push(i); });
 	// Riwayat hanya-bertambah agar cache prefix llama-server terpakai; isi lama TIDAK disunting
 	// (hasil alat lama dibutuhkan model supaya tidak mengarang angka di pertanyaan lanjutan).
 	// Bila lewat batas, dipangkas sekaligus ke separuhnya: cache rusak sekali per beberapa giliran.
-	if (awal.length <= GILIRAN_DISIMPAN) return pesan;
-	return pesan.slice(awal[awal.length - Math.ceil(GILIRAN_DISIMPAN / 2)]);
+	let hasil = pesan;
+	if (awal.length > GILIRAN_DISIMPAN) {
+		hasil = pesan.slice(awal[awal.length - Math.ceil(GILIRAN_DISIMPAN / 2)]);
+	}
+
+	// Anggaran karakter: bila lewat, buang giliran terlama sampai ≤ 60% (histeresis agar prefix
+	// tidak berubah tiap giliran). Selalu dipotong di awal giliran, tak pernah memisah tool_calls/tool.
+	const ukuran = (p) => JSON.stringify(p).length;
+	if (ukuran(hasil) + sisakan > ANGGARAN_KARAKTER) {
+		const sasaran = ANGGARAN_KARAKTER * 0.6;
+		const titik = [];
+		hasil.forEach((p, i) => { if (awalGiliran(p)) titik.push(i); });
+		let k = 0;
+		while (k < titik.length - 1 && ukuran(hasil.slice(titik[k])) + sisakan > sasaran) k += 1;
+		if (k > 0) hasil = hasil.slice(titik[k]);
+	}
+	return hasil;
 };
 
 /** Ambil riwayat pesan sebuah sesi. Selalu larik — kosong bila belum ada. */
-const ambil = (idPengguna, sesi) => {
+const ambil = (idPengguna, sesi, { sisakan = 0 } = {}) => {
 	if (!sesi) return [];
 	const isi = simpanan.get(kunciDari(idPengguna, sesi));
 	if (!isi) return [];
@@ -99,7 +120,10 @@ const ambil = (idPengguna, sesi) => {
 		return [];
 	}
 	isi.sentuh = Date.now();
-	return isi.pesan;
+	// Array yang sama persis bila muat; bila terpangkas, hasilnya juga yang disimpan.
+	const hasil = pangkas(isi.pesan, sisakan);
+	if (hasil !== isi.pesan) isi.pesan = hasil;
+	return hasil;
 };
 
 /** Simpan riwayat pesan hasil satu giliran. */
@@ -137,4 +161,4 @@ const jam = setInterval(() => {
 }, 5 * 60 * 1000);
 jam.unref?.();
 
-module.exports = { ambil, simpan, lupakan, jumlahGiliran, ringkasan, UMUR_MS, GILIRAN_DISIMPAN };
+module.exports = { ambil, simpan, lupakan, jumlahGiliran, ringkasan, UMUR_MS, GILIRAN_DISIMPAN, ANGGARAN_KARAKTER };

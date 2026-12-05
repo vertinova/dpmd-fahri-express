@@ -18,6 +18,7 @@ const alerts = require('./serverAlerts.service');
 const { ambilPengaturan, ATURAN_TETAP } = require('./waAiPengaturan.service');
 const akunWa = require('./waAiAkun.service');
 const belajar = require('./waAiBelajar.service');
+const { tanyaVisi } = require('./gemaLampiran.service');
 
 const MAKS_RIWAYAT = 12;
 const MAKS_ANTRE = 10;
@@ -294,29 +295,12 @@ const MAKS_GAMBAR_BYTE = 5 * 1024 * 1024;
 const jelaskanGambar = async (p) => {
 	if (!process.env.GEMA_VISI_URL || !adalahGambar(p)) return null;
 	const { isi, mimetype } = await unduhMedia(p, MAKS_GAMBAR_BYTE);
-	const headers = { 'Content-Type': 'application/json' };
-	if (process.env.GEMA_LLM_KEY) headers.Authorization = `Bearer ${process.env.GEMA_LLM_KEY}`;
-	const r = await fetch(`${process.env.GEMA_VISI_URL.replace(/\/$/, '')}/chat/completions`, {
-		method: 'POST',
-		headers,
-		body: JSON.stringify({
-			model: process.env.GEMA_LLM_MODEL || 'gemma-4-26b-a4b',
-			messages: [{
-				role: 'user',
-				content: [
-					{ type: 'text', text: 'Gambar ini dikirim seseorang lewat WhatsApp. Jelaskan dalam bahasa Indonesia, maks 4 kalimat: gambar apa (foto, screenshot aplikasi/situs, dokumen), lalu salin PERSIS teks penting yang terlihat (judul halaman, pesan error, kode, angka, status). Jangan menebak hal yang tidak terlihat.' },
-					{ type: 'image_url', image_url: { url: `data:${mimetype.split(';')[0] || 'image/jpeg'};base64,${isi.toString('base64')}` } },
-				],
-			}],
-			temperature: 0,
-			max_tokens: 250,
-			stream: false,
-			chat_template_kwargs: { enable_thinking: false },
-		}),
-		signal: AbortSignal.timeout(120000),
+	const teks = await tanyaVisi({
+		teks: 'Gambar ini dikirim seseorang lewat WhatsApp. Jelaskan dalam bahasa Indonesia, maks 4 kalimat: gambar apa (foto, screenshot aplikasi/situs, dokumen), lalu salin PERSIS teks penting yang terlihat (judul halaman, pesan error, kode, angka, status). Jangan menebak hal yang tidak terlihat.',
+		dataUrl: `data:${mimetype.split(';')[0] || 'image/jpeg'};base64,${isi.toString('base64')}`,
+		maxTokens: 250,
 	});
-	if (!r.ok) throw new Error(`visi HTTP ${r.status}`);
-	return String((await r.json())?.choices?.[0]?.message?.content || '').replace(/\s+/g, ' ').trim().slice(0, MAKS_PANJANG_PESAN) || null;
+	return teks.replace(/\s+/g, ' ').trim().slice(0, MAKS_PANJANG_PESAN) || null;
 };
 
 const transkripsi = async (p) => {

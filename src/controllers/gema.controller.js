@@ -32,9 +32,13 @@ const { keUcapan } = require('../services/gemaUcapan.service');
 const { jalankanSetelUlangSandi } = require('../services/gemaAkunPegawai.service');
 const { bolehSetelSandiSuara } = require('../config/akunStaf');
 const percakapan = require('../services/gemaPercakapan.service');
+const gemaLampiran = require('../services/gemaLampiran.service');
 const belajar = require('../services/gemaBelajar.service');
 const { muatKamus } = require('../services/gemaKamus.service');
 const logger = require('../utils/logger');
+
+/** Pertanyaan bawaan bila pengguna hanya mengunggah lampiran. */
+const TEKS_LAMPIRAN = 'Tolong ringkas isi lampiran ini.';
 
 /** Contoh yang ditawarkan di halaman depan. */
 const CONTOH = [
@@ -86,6 +90,8 @@ const jawabDanCatat = async (teks, req, sesi, opsi = {}) => {
 			ditenagai: hasil?.ditenagai || 'galat',
 			alat: jejak.alat,
 			sql: jejak.sql.map((s) => s.slice(0, 500)),
+			// Hanya metadata; isi lampiran tidak pernah dicatat.
+			lampiran: opsi.lampiran ? { nama: opsi.lampiran.nama, jenis: opsi.lampiran.jenis, panjang: opsi.lampiran.isi.length } : undefined,
 			ms: Date.now() - mulai,
 		}));
 	}
@@ -105,17 +111,26 @@ const denganContoh = (hasil) => (
  * bekerja — hanya saja tiap pertanyaan berdiri sendiri seperti sebelumnya.
  */
 const tanya = async (req, res) => {
-	const teks = String(req.body?.teks || '').trim();
+	const lampiranMentah = req.body?.lampiran;
+	const teks = String(req.body?.teks || '').trim() || (lampiranMentah ? TEKS_LAMPIRAN : '');
 	// Dibatasi panjangnya: id sesi datang dari peramban, dan apa pun yang datang
 	// dari luar tidak boleh dipakai sebagai kunci tanpa batas.
 	const sesi = String(req.body?.sesi || '').trim().slice(0, 64) || null;
+	const mode = req.body?.mode === 'ketik' ? 'ketik' : 'suara';
 
 	if (!teks) {
 		return res.status(400).json({ success: false, message: 'Tidak ada yang ditanyakan' });
 	}
 
+	let lampiran;
 	try {
-		const hasil = await jawabDanCatat(teks, req, sesi);
+		lampiran = await gemaLampiran.siapkan(lampiranMentah);
+	} catch (e) {
+		return res.status(e.status || 400).json({ success: false, message: e.message });
+	}
+
+	try {
+		const hasil = await jawabDanCatat(teks, req, sesi, { lampiran, mode });
 
 		// Tidak menemukan apa pun bukan kegagalan — itu jawaban yang sah, dan
 		// jauh lebih berguna daripada mengarang. Contoh perintah disertakan
@@ -142,8 +157,10 @@ const tanya = async (req, res) => {
  * alat), selesai (hasil lengkap seperti data /tanya), dan galat.
  */
 const tanyaAlir = async (req, res) => {
-	const teks = String(req.body?.teks || '').trim();
+	const lampiranMentah = req.body?.lampiran;
+	const teks = String(req.body?.teks || '').trim() || (lampiranMentah ? TEKS_LAMPIRAN : '');
 	const sesi = String(req.body?.sesi || '').trim().slice(0, 64) || null;
+	const mode = req.body?.mode === 'ketik' ? 'ketik' : 'suara';
 	if (!teks) {
 		return res.status(400).json({ success: false, message: 'Tidak ada yang ditanyakan' });
 	}
@@ -174,7 +191,18 @@ const tanyaAlir = async (req, res) => {
 	});
 
 	try {
+		// Di dalam try setelah header SSE: membaca gambar bisa makan 15+ detik.
+		let lampiran;
+		try {
+			lampiran = await gemaLampiran.siapkan(lampiranMentah);
+		} catch (e) {
+			if (!e.status) throw e;
+			event('galat', { message: e.message });
+			return undefined;
+		}
 		const hasil = await jawabDanCatat(teks, req, sesi, {
+			lampiran,
+			mode,
 			signal: kontrol.signal,
 			onToken: (t) => event('token', { t }),
 			onReset: () => event('reset', {}),
@@ -313,6 +341,7 @@ const kemampuan = (req, res) => {
 		// ia boleh bertanya — kalimat bebas hanya dimengerti bila model aktif.
 		model_aktif: tersedia(),
 		suara_server: Boolean(process.env.GEMA_TTS_URL),
+		baca_gambar: Boolean(process.env.GEMA_VISI_URL),
 		// Dipakai halaman depan untuk tahu apakah perintah sandi ada gunanya ditawarkan.
 		boleh_setel_sandi: boleh,
 	});
