@@ -60,6 +60,6 @@ test('pembanding preset di-cache 5 menit', async () => {
   await getGeoMap({ range: '7d' });
   const sebelum = mockQuery.mock.calls.length;
   await getGeoMap({ range: '7d' });
-  // Panggilan kedua hanya kueri penyerang + histogram.
-  expect(mockQuery.mock.calls.length - sebelum).toBe(2);
+  // Panggilan kedua hanya kueri penyerang + histogram + sasaran.
+  expect(mockQuery.mock.calls.length - sebelum).toBe(3);
 });

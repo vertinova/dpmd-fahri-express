@@ -44,6 +44,10 @@ router.get('/security/laporan', c.laporanKeamanan);
 router.get('/security/laporan/arsip', c.laporanArsip);
 router.get('/security/laporan/arsip/:nama', c.laporanArsipUnduh);
 router.get('/audit', c.audit);
+router.get('/security/rantai/:ip', c.securityRantai);
+router.get('/security/catatan', c.listCatatan);
+router.post('/security/catatan', c.tambahCatatan);
+router.delete('/security/catatan/:id', c.hapusCatatan);
 router.get('/security/geo/:ip', c.geoLookup);
 router.delete('/security/blocklist', c.unblockIp); // CIDR lewat ?ip=
 router.delete('/security/blocklist/:ip', c.unblockIp);

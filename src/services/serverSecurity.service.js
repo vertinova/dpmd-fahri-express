@@ -644,7 +644,7 @@ const getSummary = async (rentang = '24h') => {
       bucket, bucket,
     ),
     store.query(
-      `SELECT ip_address, COUNT(*) AS n, MAX(created_at) AS last_seen, MIN(created_at) AS first_seen,
+      `SELECT ip_address, COUNT(*) AS n, MIN(created_at) AS first_seen, MAX(created_at) AS last_seen, MIN(created_at) AS first_seen,
               SUM(CASE WHEN severity IN ('critical','high') THEN 1 ELSE 0 END) AS serius,
               ${gabungTeks('event_type', { distinct: true, urut: 'event_type' })} AS types,
               ${gabungTeks('source', { distinct: true, urut: 'source' })} AS sources
@@ -852,9 +852,13 @@ const negaraDiblokir = (ip) => {
 // Ukuran ember (detik) & jumlah untuk sikat waktu, per preset.
 const EMBER = { '1h': [60, 60], '24h': [900, 96], '7d': [7200, 84], '30d': [28800, 90] };
 
+// Pembanding "normal": [periode detik, jumlah periode]; 30d tanpa pembanding.
+const NORMAL = { '1h': [86400, 7], '24h': [86400, 7], '7d': [604800, 3] };
+
 /** Histogram kejadian atas seluruh preset (berakhir sekarang); indeks 0 = ember tertua. */
 const getHistogram = async (range, kini) => {
   const [ember, jumlah] = EMBER[range] || EMBER['24h'];
+  const [periode, K] = NORMAL[range] || (EMBER[range] ? [0, 0] : NORMAL['24h']);
   const baris = await store.query(
     `SELECT FLOOR(EXTRACT(EPOCH FROM (NOW() - created_at)) / ?)::int AS i,
             COUNT(*)::int AS n,
@@ -863,17 +867,31 @@ const getHistogram = async (range, kini) => {
       WHERE created_at >= NOW() - make_interval(secs => ?::float8) AND event_type <> 'blocked_request'
       GROUP BY 1`,
     ember,
-    ember * jumlah,
+    ember * jumlah + K * periode,
   );
   const n = new Array(jumlah).fill(0);
   const serius = new Array(jumlah).fill(0);
+  const peta = new Map();
   for (const b of baris) {
-    const k = jumlah - 1 - Number(b.i);
+    const i = Number(b.i);
+    peta.set(i, Number(b.n));
+    const k = jumlah - 1 - i;
     if (k < 0 || k >= jumlah) continue;
     n[k] = Number(b.n);
     serius[k] = Number(b.serius);
   }
-  return { ember_detik: ember, sampai: new Date(kini).toISOString(), n, serius };
+  let normal = null;
+  const anomali = [];
+  if (K) {
+    const P = periode / ember;
+    normal = n.map((_, k) => {
+      let t = 0;
+      for (let j = 1; j <= K; j += 1) t += peta.get(jumlah - 1 - k + j * P) || 0;
+      return Math.round((t / K) * 10) / 10;
+    });
+    n.forEach((v, k) => { if (v >= 5 && v > normal[k] * 3 + 2) anomali.push(k); });
+  }
+  return { ember_detik: ember, sampai: new Date(kini).toISOString(), n, serius, normal, anomali };
 };
 
 // Cache pembanding: tren periode lalu tidak perlu segar tiap polling.
@@ -955,6 +973,15 @@ const getPembanding = async ({ awal, akhir, kini = Date.now(), kunci }) => {
   return data;
 };
 
+// Urutan & label tetap kategori sasaran di dalam DPMD.
+const SASARAN = [
+  { kunci: 'web', label: 'Halaman web' },
+  { kunci: 'api', label: 'API aplikasi' },
+  { kunci: 'login', label: 'Login & akun' },
+  { kunci: 'honeypot', label: 'Honeypot (umpan)' },
+  { kunci: 'ssh', label: 'Server (SSH)' },
+];
+
 /**
  * Titik-titik untuk globe: IP penyerang (kejadian keamanan) beserta lokasinya,
  * ringkasan per negara, dan IP pengunjung teratas dari statistik trafik.
@@ -964,7 +991,7 @@ const getGeoMap = async ({ range = '24h', dari, sampai, visitors = [] } = {}) =>
   const kini = Date.now();
   const { awal, akhir } = rentangReplay({ range, dari, sampai }, kini);
   const kustom = !!(dari || sampai);
-  const [baris, histogram, pembanding] = await Promise.all([store.query(
+  const [baris, histogram, pembanding, barisSasaran] = await Promise.all([store.query(
     `SELECT ip_address, COUNT(*) AS n, MAX(created_at) AS last_seen,
             SUM(CASE WHEN severity = 'critical' THEN 1 ELSE 0 END) AS critical, SUM(CASE WHEN severity = 'high' THEN 1 ELSE 0 END) AS high,
             ${gabungTeks('event_type', { distinct: true, urut: 'event_type' })} AS types,
@@ -975,7 +1002,25 @@ const getGeoMap = async ({ range = '24h', dari, sampai, visitors = [] } = {}) =>
       GROUP BY ip_address ORDER BY (SUM(CASE WHEN severity IN ('critical','high') THEN 1 ELSE 0 END) * 10 + COUNT(*)) DESC LIMIT 400`,
     (kini - awal) / 1000,
     (kini - akhir) / 1000,
-  ), getHistogram(range, kini), getPembanding({ awal, akhir, kini, kunci: kustom ? null : range })]);
+  ), getHistogram(range, kini), getPembanding({ awal, akhir, kini, kunci: kustom ? null : range }), store.query(
+    `SELECT CASE WHEN source = 'wazuh' OR event_type IN ('ssh_failed','wazuh_alert') THEN 'ssh'
+                 WHEN event_type = 'honeypot' THEN 'honeypot'
+                 WHEN event_type IN ('login_failed','brute_force','auth_flood') OR path ILIKE '%login%' OR path ILIKE '/api/auth%' THEN 'login'
+                 WHEN path LIKE '/api/%' THEN 'api'
+                 ELSE 'web' END AS kunci,
+            COUNT(*)::int AS n,
+            COUNT(*) FILTER (WHERE severity IN ('critical','high'))::int AS serius
+       FROM server_security_events
+      WHERE created_at >= NOW() - make_interval(secs => ?::float8) AND created_at <= NOW() - make_interval(secs => ?::float8)
+        AND event_type <> 'blocked_request'
+      GROUP BY 1`,
+    (kini - awal) / 1000,
+    (kini - akhir) / 1000,
+  )]);
+  const sasaran = SASARAN.map((s) => {
+    const b = barisSasaran.find((x) => x.kunci === s.kunci);
+    return { ...s, n: Number(b?.n || 0), serius: Number(b?.serius || 0) };
+  });
   const ipPengunjung = visitors.map((v) => bersihkanIp(v.ip)).filter((i) => !ipPrivat(i));
   const lokasi = await geo.resolveMany([...baris.map((b) => bersihkanIp(b.ip_address)), ...ipPengunjung]);
 
@@ -995,6 +1040,7 @@ const getGeoMap = async ({ range = '24h', dari, sampai, visitors = [] } = {}) =>
       severity: b.critical ? 'critical' : b.high ? 'high' : 'medium',
       types: b.types ? b.types.split(',') : [],
       sources: b.sources ? b.sources.split(',') : [],
+      first_seen: b.first_seen,
       last_seen: b.last_seen,
       blocked: !!isBlocked(ip),
       private: ipPrivat(ip),
@@ -1059,6 +1105,7 @@ const getGeoMap = async ({ range = '24h', dari, sampai, visitors = [] } = {}) =>
     sampai: kustom ? new Date(akhir).toISOString() : null,
     histogram,
     pembanding,
+    sasaran,
     attackers,
     kampanye,
     blocked_countries_sementara: [...blokNegaraSementara].map(([cc, exp]) => ({ cc, expires_at: new Date(exp).toISOString() })),
@@ -1069,6 +1116,83 @@ const getGeoMap = async ({ range = '24h', dari, sampai, visitors = [] } = {}) =>
     geo: geo.status(),
   };
 };
+
+/* ─────────────────────────── Rantai serangan ─────────────────────────── */
+
+const TAHAP_RANTAI = {};
+for (const [tahap, daftar] of Object.entries({
+  pengintaian: ['scanner', 'bad_bot', 'not_found_flood', 'honeypot'],
+  kredensial: ['login_failed', 'brute_force', 'auth_flood', 'ssh_failed', 'rate_limit'],
+  eksploitasi: ['sql_injection', 'xss', 'path_traversal', 'command_injection', 'upload_rejected', 'nginx_attack', 'wazuh_alert'],
+  ditolak: ['blocked_request', 'auto_blocked', 'geo_blocked'],
+})) for (const t of daftar) TAHAP_RANTAI[t] = tahap;
+const BOBOT_SEV = { low: 1, medium: 2, high: 3, critical: 4 };
+const JEDA_LANGKAH = 10 * 60 * 1000;
+const MAKS_LANGKAH = 60;
+
+/** Kronologi kejadian satu IP (30 hari) yang diringkas jadi langkah per tahap serangan. */
+const getRantai = async (ipMentah) => {
+  const ip = bersihkanIp(ipMentah);
+  if (!net.isIP(ip)) throw Object.assign(new Error('Alamat IP tidak valid'), { status: 400 });
+  const baris = (await store.query(
+    `SELECT id, created_at, event_type, severity, path, method, source, blocked
+       FROM server_security_events
+      WHERE ip_address = ? AND created_at >= NOW() - ${selang(30, 'DAY')}
+      ORDER BY id DESC LIMIT 2000`,
+    ip,
+  )).reverse();
+  const ringkasan = { pengintaian: 0, kredensial: 0, eksploitasi: 0, ditolak: 0, lain: 0 };
+  let langkah = [];
+  let akhirMs = 0;
+  for (const r of baris) {
+    const tahap = TAHAP_RANTAI[r.event_type] || 'lain';
+    ringkasan[tahap] += 1;
+    const t = new Date(r.created_at).getTime();
+    let l = langkah[langkah.length - 1];
+    if (!l || l.type !== r.event_type || t - akhirMs > JEDA_LANGKAH) {
+      l = { tahap, type: r.event_type, label: EVENT_TYPES[r.event_type]?.label || r.event_type, mulai: new Date(t).toISOString(), akhir: null, n: 0, severity: r.severity, contoh_path: [] };
+      langkah.push(l);
+    }
+    akhirMs = t;
+    l.akhir = new Date(t).toISOString();
+    l.n += 1;
+    if ((BOBOT_SEV[r.severity] || 0) > (BOBOT_SEV[l.severity] || 0)) l.severity = r.severity;
+    const p = r.path ? normalisasiPath(r.path) : null;
+    if (p && l.contoh_path.length < 3 && !l.contoh_path.includes(p)) l.contoh_path.push(p);
+  }
+  const dipotong = langkah.length > MAKS_LANGKAH;
+  if (dipotong) langkah = langkah.slice(-MAKS_LANGKAH);
+  const g = geo.dariCache?.(ip);
+  return {
+    ip,
+    total: baris.length,
+    pertama: baris.length ? new Date(baris[0].created_at).toISOString() : null,
+    terakhir: baris.length ? new Date(baris[baris.length - 1].created_at).toISOString() : null,
+    ringkasan,
+    langkah,
+    dipotong,
+    geo: g && g.lat != null ? { lat: g.lat, lon: g.lon, cc: g.cc, city: g.city } : null,
+  };
+};
+
+/* ─────────────────────────── Catatan peta ─────────────────────────── */
+
+const barisCatatan = (r) => ({ ...r, id: Number(r.id), created_at: new Date(r.created_at).toISOString() });
+
+const listCatatan = async () => (await store.query(
+  'SELECT id, lat, lon, teks, ip_address, kampanye, dibuat_oleh, created_at FROM server_peta_catatan ORDER BY id DESC LIMIT 200',
+)).map(barisCatatan);
+
+const tambahCatatan = async ({ lat, lon, teks, ip, kampanye, oleh }) => {
+  const [r] = await store.query(
+    `INSERT INTO server_peta_catatan (lat, lon, teks, ip_address, kampanye, dibuat_oleh) VALUES (?, ?, ?, ?, ?, ?)
+     RETURNING id, lat, lon, teks, ip_address, kampanye, dibuat_oleh, created_at`,
+    lat, lon, teks, ip || null, kampanye || null, oleh || null,
+  );
+  return barisCatatan(r);
+};
+
+const hapusCatatan = async (id) => Number(await store.execute('DELETE FROM server_peta_catatan WHERE id = ?', id));
 
 /* ─────────────────────────── Heatmap sasaran ─────────────────────────── */
 
@@ -1258,6 +1382,10 @@ module.exports = {
   getSummary,
   listEvents,
   getGeoMap,
+  getRantai,
+  listCatatan,
+  tambahCatatan,
+  hapusCatatan,
   getPembanding,
   getTimeline,
   rentangReplay,

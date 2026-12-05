@@ -336,6 +336,62 @@ exports.securityGeo = async (req, res) => {
   }
 };
 
+exports.securityRantai = async (req, res) => {
+  try {
+    res.json({ success: true, data: await security.getRantai(req.params.ip) });
+  } catch (error) {
+    gagal(res, error, error.status || 500);
+  }
+};
+
+exports.listCatatan = async (req, res) => {
+  try {
+    res.json({ success: true, data: await security.listCatatan() });
+  } catch (error) {
+    gagal(res, error);
+  }
+};
+
+exports.tambahCatatan = async (req, res) => {
+  try {
+    const b = req.body || {};
+    const lat = Number(b.lat);
+    const lon = Number(b.lon);
+    if (b.lat === '' || b.lat == null || !Number.isFinite(lat) || lat < -90 || lat > 90) return gagal(res, new Error('Lintang harus angka antara -90 dan 90'), 400);
+    if (b.lon === '' || b.lon == null || !Number.isFinite(lon) || lon < -180 || lon > 180) return gagal(res, new Error('Bujur harus angka antara -180 dan 180'), 400);
+    const teks = String(b.teks ?? '').trim();
+    if (!teks || teks.length > 500) return gagal(res, new Error('Teks catatan wajib diisi, maksimal 500 karakter'), 400);
+    let ip = null;
+    if (b.ip) {
+      ip = security.bersihkanIp(b.ip);
+      if (!net.isIP(ip)) return gagal(res, new Error('Alamat IP tidak valid'), 400);
+    }
+    let kampanye = null;
+    if (b.kampanye) {
+      kampanye = String(b.kampanye).trim();
+      if (kampanye.length > 64 || !/^[0-9A-Za-z.:\/ -]+$/.test(kampanye)) return gagal(res, new Error('Kunci kampanye tidak valid'), 400);
+    }
+    const data = await security.tambahCatatan({ lat, lon, teks, ip, kampanye, oleh: req.user.name || req.user.email });
+    audit(req, 'create', 'catatan peta', `Menambah catatan peta ancaman${ip ? ` untuk ${ip}` : ''}`, { id: data.id });
+    res.json({ success: true, data });
+  } catch (error) {
+    gagal(res, error);
+  }
+};
+
+exports.hapusCatatan = async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isSafeInteger(id) || id <= 0) return gagal(res, new Error('ID catatan tidak valid'), 400);
+    const n = await security.hapusCatatan(id);
+    if (!n) return gagal(res, new Error('Catatan tidak ditemukan'), 404);
+    audit(req, 'delete', 'catatan peta', `Menghapus catatan peta #${id}`);
+    res.json({ success: true, data: { id } });
+  } catch (error) {
+    gagal(res, error);
+  }
+};
+
 exports.securityTimeline = async (req, res) => {
   try {
     const { range, dari, sampai } = req.query;
