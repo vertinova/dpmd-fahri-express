@@ -7,13 +7,14 @@
  *   peringatan — peringatan, riwayat, statistik/analitik, tindak lanjut, notifikasi real-time
  *   kamera     — tambah/ubah/hapus/uji perangkat kamera
  *   wajah      — data wajah terdaftar (biometrik)
+ *   publik     — melihat Kamera Publik (kelola katalognya tetap superadmin)
  * Izin berbatas waktu (berlaku_sampai) diabaikan setelah lewat.
  */
 
 const prisma = require('../config/prisma');
 const logger = require('../utils/logger');
 
-const IZIN_CCTV = ['lihat', 'peringatan', 'kamera', 'wajah'];
+const IZIN_CCTV = ['lihat', 'peringatan', 'kamera', 'wajah', 'publik'];
 
 // Cache pendek supaya tidak query per-request; pencabutan tetap cepat terasa
 // (dan langsung dibuang saat superadmin mengubah akses).
