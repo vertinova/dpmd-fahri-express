@@ -22,7 +22,7 @@ function siapkan(body = {}, parsial = false) {
     if (!v) return { galat: `${k} wajib diisi` };
     data[k] = v;
   }
-  for (const k of ['kota', 'sumber_url']) {
+  for (const k of ['kota', 'kecamatan', 'sumber_url']) {
     if (ada(k)) data[k] = teks(body[k]) || null;
   }
   if (!parsial || ada('protokol')) {
@@ -40,7 +40,7 @@ function siapkan(body = {}, parsial = false) {
 }
 
 const daftar = () =>
-  prisma.kamera_publik.findMany({ orderBy: [{ provinsi: 'asc' }, { kota: 'asc' }, { nama: 'asc' }] });
+  prisma.kamera_publik.findMany({ orderBy: [{ provinsi: 'asc' }, { kota: 'asc' }, { kecamatan: 'asc' }, { nama: 'asc' }] });
 const detail = (id) => prisma.kamera_publik.findUnique({ where: { id: BigInt(id) } });
 const buat = (data, userId) => prisma.kamera_publik.create({ data: { ...data, created_by: userId ?? null } });
 const ubah = (id, data) =>

@@ -4266,6 +4266,7 @@ model kamera_publik {
   nama        String
   provinsi    String
   kota        String?
+  kecamatan   String?
   lat         Float
   lng         Float
   protokol    kamera_publik_protokol
@@ -4278,4 +4279,5 @@ model kamera_publik {
   updated_at  DateTime?              @default(now()) @db.Timestamp(0)
 
   @@index([provinsi, kota], map: "idx_kamera_publik_wilayah")
+  @@index([kota, kecamatan], map: "idx_kamera_publik_kecamatan")
 }
