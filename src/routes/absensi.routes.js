@@ -46,6 +46,7 @@ router.post('/lhkp/kegiatan', ...swalayan, lhkp.tambahKegiatan);
 router.put('/lhkp/kegiatan/:id', ...swalayan, lhkp.ubahKegiatan);
 router.delete('/lhkp/kegiatan/:id', ...swalayan, lhkp.hapusKegiatan);
 router.post('/lhkp/kirim', ...swalayan, lhkp.kirimLhkp);
+router.get('/leaderboard', ...swalayan, absensiController.getLeaderboard);
 }
 router.get('/success-messages', ...swalayan, absensiController.getSuccessMessages);
 if (!perangkat) {
@@ -82,6 +83,7 @@ router.put('/admin/settings', auth, checkAbsensiAdmin, absensiController.updateS
 if (perangkat) {
 router.get('/admin/desa-tanpa-koordinat', auth, checkAbsensiAdmin, absensiController.getDesaTanpaKoordinat);
 router.post('/admin/reset-akun/:userId', auth, checkAbsensiAdmin, absensiController.resetAkunPerangkat);
+router.get('/admin/leaderboard', auth, checkAbsensiAdmin, absensiController.getLeaderboard);
 router.get('/admin/cuti', auth, checkAbsensiAdmin, absensiController.daftarCutiAdmin);
 router.post('/admin/cuti/:id/putuskan', auth, checkAbsensiAdmin, absensiController.putuskanCuti);
 router.get('/admin/lhkp', auth, checkAbsensiAdmin, lhkp.daftarAdmin);

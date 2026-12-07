@@ -189,8 +189,9 @@ function normalizeCategories(stored) {
 
 // Kumpulkan kandidat (statistik kehadiran per pegawai) untuk satu rentang periode.
 // Dipakai bersama oleh award mingguan dan leaderboard per periode (pegawai).
-async function gatherCandidates(periodStart, periodEnd) {
-  const users = await prisma.users.findMany({
+// Perangkat desa memberi `users` (bentuk pegawai hasil petakanUserPD) dan `jamMasuk` sendiri.
+async function gatherCandidates(periodStart, periodEnd, { users: daftarUser, jamMasuk } = {}) {
+  const users = daftarUser || await prisma.users.findMany({
     where: {
       is_active: true,
       pegawai: { status_kepegawaian: { in: ELIGIBLE_STATUSES } },
@@ -218,12 +219,12 @@ async function gatherCandidates(periodStart, periodEnd) {
       },
       select: { user_id: true, status: true, jam_masuk: true, jam_keluar: true },
     }),
-    prisma.absensi_settings.findUnique({
+    jamMasuk ? null : prisma.absensi_settings.findUnique({
       where: { key: 'jam_masuk' },
       select: { value: true },
     }),
   ]);
-  const [startHour, startMinute] = (attendanceSetting?.value || '08:00').split(':').map(Number);
+  const [startHour, startMinute] = (jamMasuk || attendanceSetting?.value || '08:00').split(':').map(Number);
   const lateThreshold = startHour * 60 + startMinute;
 
   const recordsByUser = new Map();
@@ -305,6 +306,18 @@ class AttendanceAwardService {
       };
     });
     return { categories };
+  }
+
+  gatherCandidates(periodStart, periodEnd, opsi) {
+    return gatherCandidates(periodStart, periodEnd, opsi);
+  }
+
+  // Peringkat satu himpunan kandidat apa adanya (tanpa pemilahan kategori pegawai).
+  rankCandidates(candidates, lateThreshold, category) {
+    const ranking = [...candidates]
+      .sort((a, b) => compareCandidates(a, b, lateThreshold))
+      .map((c, i) => serializeWinner(c, i + 1, lateThreshold, category));
+    return { key: category.key, label: category.label, winners: ranking.slice(0, 3), ranking, total: ranking.length };
   }
 
   async announceWeeklyAwards(now = new Date()) {

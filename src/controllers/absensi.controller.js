@@ -551,6 +551,148 @@ function hariKerjaRentang(mulai, selesai) {
 const denganHariKerja = (p) => ({ ...p, hari_kerja: hariKerjaRentang(p.tanggal_mulai, p.tanggal_selesai).length });
 const rentangTeks = (p) => (p.tanggal_mulai === p.tanggal_selesai ? p.tanggal_mulai : `${p.tanggal_mulai} s.d. ${p.tanggal_selesai}`);
 
+// ── Peringkat presensi perangkat desa ───────────────────────────────────────
+// Skor perorangan memakai rumus pegawai (attendanceAward.service) dengan jam masuk
+// perangkat. Skor desa = jumlah skor perangkatnya ÷ aparatur yang berhak presensi,
+// jadi perangkat yang belum aktivasi atau tidak absen ikut terhitung 0.
+
+/** Cakupan { desaId?, kecId? } memuat desa/kecamatan ini? Tanpa batas = sekabupaten. */
+const dalamCakupan = (c, desaId, kecId) =>
+  (!c.desaId || String(c.desaId) === String(desaId)) && (!c.kecId || String(c.kecId) === String(kecId));
+
+/**
+ * Peringkat antar desa dalam satu cakupan. `desas`: [{ id, nama, kecamatan, berhak, berTitik }],
+ * `skorPerDesa`: Map desaId → { skor, hadir, aktif, akun }. Desa tanpa titik kantor belum bisa
+ * presensi, jadi tidak diperingkat.
+ */
+function rankDesa(desas, skorPerDesa, hariKerja, c) {
+  const ranking = desas
+    .filter((d) => d.berTitik && dalamCakupan(c, d.id, d.kecamatan?.id))
+    .map((d) => {
+      const s = skorPerDesa.get(String(d.id)) || { skor: 0, hadir: 0, aktif: 0, akun: 0 };
+      // Akun aktif bisa melebihi aparatur berhak bila status aparaturnya berubah setelah aktivasi.
+      const penyebut = Math.max(d.berhak, s.akun, 1);
+      const persen = hariKerja > 0 ? Math.min(100, Math.round((s.hadir / (penyebut * hariKerja)) * 100)) : null;
+      return {
+        user_id: `desa-${d.id}`,
+        desa_id: Number(d.id),
+        name: d.nama,
+        avatar: null,
+        score: Math.round(s.skor / penyebut),
+        persen_hadir: persen,
+        // Persen hadir ditampilkan terpisah di kolom skor, jadi tidak diulang di sini.
+        keterangan: [d.kecamatan?.nama && `Kec. ${d.kecamatan.nama}`, `${s.aktif}/${penyebut} perangkat presensi`].filter(Boolean).join(' • '),
+      };
+    })
+    .sort((a, b) => b.score - a.score || (b.persen_hadir ?? 0) - (a.persen_hadir ?? 0) || String(a.name).localeCompare(String(b.name)))
+    .map((r, i) => ({ rank: i + 1, ...r }));
+  // Desa berskor 0 tidak naik podium (mis. awal periode, belum ada yang presensi).
+  return { key: c.key, label: c.label, winners: ranking.filter((r) => r.score > 0).slice(0, 3), ranking, total: ranking.length };
+}
+
+const SELECT_DESA_KEC = { id: true, nama: true, kecamatans: { select: { id: true, nama: true } } };
+
+/**
+ * Peringkat perangkat desa untuk rentang [mulai, selesai].
+ * Swalayan (akun perangkat): cakupan desa, kecamatan, dan kabupaten dari desa akun itu sendiri.
+ * Admin: satu cakupan dari filter wilayah (operator desa dikunci ke desanya oleh filterAdmin).
+ */
+async function peringkatPerangkat(req, mulai, selesai) {
+  const swalayan = req.user.role === 'perangkat_desa';
+  let userWhere = { is_active: true, role: 'perangkat_desa' };
+  let cakupan;
+  let desaSaya = null;
+  if (swalayan) {
+    const akun = await prisma.users.findUnique({ where: { id: BigInt(req.user.id) }, select: { desa_id: true } });
+    desaSaya = akun?.desa_id ? await prisma.desas.findUnique({ where: { id: akun.desa_id }, select: SELECT_DESA_KEC }) : null;
+    cakupan = [
+      desaSaya && { key: 'desa', label: `Desa ${desaSaya.nama}`, desaId: desaSaya.id },
+      desaSaya?.kecamatans && { key: 'kecamatan', label: `Kec. ${desaSaya.kecamatans.nama}`, kecId: desaSaya.kecamatans.id },
+      { key: 'kabupaten', label: 'Kabupaten' },
+    ].filter(Boolean);
+  } else {
+    const f = await filterAdmin(req);
+    if (f.error) return { error: f.error };
+    userWhere = f.userWhere;
+    const { desa_id, kecamatan_id } = req.operatorDesa ? { desa_id: String(req.user.desa_id) } : req.query;
+    if (desa_id) {
+      const d = await prisma.desas.findUnique({ where: { id: BigInt(desa_id) }, select: SELECT_DESA_KEC });
+      cakupan = [{ key: 'desa', label: `Desa ${d?.nama || desa_id}`, desaId: desa_id }];
+    } else if (kecamatan_id) {
+      const k = await prisma.kecamatans.findUnique({ where: { id: BigInt(kecamatan_id) }, select: { nama: true } });
+      cakupan = [{ key: 'kecamatan', label: `Kec. ${k?.nama || kecamatan_id}`, kecId: kecamatan_id }];
+    } else {
+      cakupan = [{ key: 'kabupaten', label: 'Kabupaten' }];
+    }
+  }
+
+  const [users, { jamMasuk }] = await Promise.all([ambilUserPD(userWhere), getAbsensiSettings('perangkat_desa')]);
+  const { candidates, lateThreshold } = await attendanceAwardService.gatherCandidates(mulai, selesai, { users, jamMasuk });
+  const desaUser = new Map(users.map((u) => [String(u.id), u.desa]));
+
+  const categories = cakupan.map((c) => {
+    const hasil = attendanceAwardService.rankCandidates(
+      candidates.filter((k) => dalamCakupan(c, k.user.desa?.id, k.user.desa?.kecamatan?.id)), lateThreshold, c,
+    );
+    hasil.ranking.forEach((r) => {
+      const d = desaUser.get(String(r.user_id));
+      r.keterangan = [r.jabatan !== '-' && r.jabatan, d && `Desa ${d.nama}`, `${r.attendance_days} hari hadir`, `datang ${r.average_arrival}`]
+        .filter(Boolean).join(' • ');
+    });
+    return hasil;
+  });
+
+  // Antar desa: semua cakupan selain satu desa. Cakupan terurut sempit → luas.
+  const cakupanDesa = cakupan.filter((c) => c.key !== 'desa');
+  let desaCategories = [];
+  if (cakupanDesa.length) {
+    const terluas = cakupanDesa[cakupanDesa.length - 1];
+    const desas = await prisma.desas.findMany({
+      where: { ...(terluas.kecId ? { kecamatan_id: BigInt(terluas.kecId) } : {}), aparatur_desa: { some: FILTER_APARATUR_PRESENSI } },
+      select: {
+        ...SELECT_DESA_KEC,
+        profil_desas: { select: { latitude: true, longitude: true } },
+        _count: { select: { aparatur_desa: { where: FILTER_APARATUR_PRESENSI } } },
+      },
+    });
+    const daftarDesa = desas.map((d) => ({
+      id: d.id,
+      nama: d.nama,
+      kecamatan: d.kecamatans,
+      berhak: d._count.aparatur_desa,
+      berTitik: d.profil_desas?.latitude != null && d.profil_desas?.longitude != null,
+    }));
+
+    const skorPerDesa = new Map();
+    const catatan = (desaId) => {
+      const k = String(desaId);
+      if (!skorPerDesa.has(k)) skorPerDesa.set(k, { skor: 0, hadir: 0, aktif: 0, akun: 0 });
+      return skorPerDesa.get(k);
+    };
+    users.forEach((u) => { if (u.desa) catatan(u.desa.id).akun += 1; });
+    attendanceAwardService.rankCandidates(candidates, lateThreshold, { key: 'semua', label: '' }).ranking.forEach((r) => {
+      const d = desaUser.get(String(r.user_id));
+      if (!d) return;
+      const s = catatan(d.id);
+      s.skor += r.score;
+      s.hadir += r.attendance_days;
+      s.aktif += 1;
+    });
+
+    // Hari kerja sampai hari ini saja, agar periode berjalan tidak menekan persentase.
+    const hariIni = getWIB().dateString;
+    const akhir = formatDateKey(selesai) < hariIni ? formatDateKey(selesai) : hariIni;
+    const hariKerja = formatDateKey(mulai) <= akhir ? hariKerjaRentang(formatDateKey(mulai), akhir).length : 0;
+    desaCategories = cakupanDesa.map((c) => rankDesa(daftarDesa, skorPerDesa, hariKerja, c));
+  }
+
+  return {
+    categories,
+    desa_categories: desaCategories,
+    ...(swalayan ? { saya: { user_id: Number(req.user.id), desa_id: desaSaya ? Number(desaSaya.id) : null } } : {}),
+  };
+}
+
 /** Push + lonceng ke operator desa (izin aparatur-desa) dari desa si perangkat. Galat ditelan pemanggil. */
 async function kabariOperatorCuti(userId, pengajuan) {
   const u = await prisma.users.findUnique({ where: { id: BigInt(userId) }, select: SELECT_USER_PD });
@@ -2827,7 +2969,10 @@ const absensiController = {
         periodeLabel = `${monthNames[m - 1]} ${y}`;
       }
 
-      const { categories } = await attendanceAwardService.buildLeaderboardForPeriod(startDate, endDate);
+      const hasil = adalahPerangkat(req)
+        ? await peringkatPerangkat(req, startDate, endDate)
+        : await attendanceAwardService.buildLeaderboardForPeriod(startDate, endDate);
+      if (hasil.error) return res.status(400).json({ success: false, message: hasil.error });
 
       return res.json({
         success: true,
@@ -2836,7 +2981,7 @@ const absensiController = {
           periode_label: periodeLabel,
           periode_start: formatDateKey(startDate),
           periode_end: formatDateKey(endDate),
-          categories,
+          ...hasil,
         },
       });
     } catch (error) {
