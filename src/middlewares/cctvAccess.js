@@ -7,14 +7,20 @@
  *   peringatan — peringatan, riwayat, statistik/analitik, tindak lanjut, notifikasi real-time
  *   kamera     — tambah/ubah/hapus/uji perangkat kamera
  *   wajah      — data wajah terdaftar (biometrik)
- *   publik     — melihat Kamera Publik (kelola katalognya tetap superadmin)
+ *   publik     — melihat Kamera Publik (otomatis untuk semua pegawai DPMD; kelola katalog tetap superadmin)
  * Izin berbatas waktu (berlaku_sampai) diabaikan setelah lewat.
  */
 
 const prisma = require('../config/prisma');
 const logger = require('../utils/logger');
+const { PERAN_PEGAWAI_DPMD } = require('../config/peranDpmd');
 
 const IZIN_CCTV = ['lihat', 'peringatan', 'kamera', 'wajah', 'publik'];
+
+// Kamera Publik hanya siaran lalu lintas publik: terbuka untuk semua pegawai DPMD
+// tanpa perlu diberi satu per satu. Izin lain tetap lewat cctv_akses.
+const izinBawaan = (user) =>
+  PERAN_PEGAWAI_DPMD.includes(String(user.role || '').toLowerCase()) ? ['publik'] : [];
 
 // Cache pendek supaya tidak query per-request; pencabutan tetap cepat terasa
 // (dan langsung dibuang saat superadmin mengubah akses).
@@ -34,7 +40,7 @@ async function izinCctv(user) {
     where: { user_id: BigInt(kunci), OR: [{ berlaku_sampai: null }, { berlaku_sampai: { gt: kini } }] },
     select: { izin: true },
   });
-  const izin = baris.map((b) => b.izin).filter((i) => IZIN_CCTV.includes(i));
+  const izin = [...new Set([...izinBawaan(user), ...baris.map((b) => b.izin).filter((i) => IZIN_CCTV.includes(i))])];
   cache.set(kunci, { izin, sampai: Date.now() + CACHE_TTL_MS });
   return izin;
 }
