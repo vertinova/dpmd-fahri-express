@@ -7,10 +7,11 @@
  * HTTP/2, multiplex satu koneksi), batas itu hilang.
  *
  * Keamanan: ini proxy, jadi WAJIB allowlist ketat agar bukan open-proxy/SSRF.
- * Hanya GET, hanya host restreamer resmi, hanya berkas .m3u8/.ts, tanpa "..".
+ * Hanya GET, hanya host restreamer resmi (+ "cct" = tol Cimaci), hanya berkas .m3u8/.ts, tanpa "..".
  */
 
 const express = require('express');
+const https = require('https');
 const { Readable } = require('stream');
 const { auth } = require('../middlewares/auth');
 const router = express.Router();
@@ -20,11 +21,38 @@ const router = express.Router();
 const HOST_SAH = /^restreamer\d{0,2}$/;
 const PATH_SAH = /^[A-Za-z0-9/_.-]+\.(m3u8|ts)$/;
 
+// Tol Cimanggis–Cibitung (streaming-cct.co.id): sertifikatnya kedaluwarsa sejak
+// 26 Nov 2026 sehingga browser menolak memutar langsung. Host & folder dikunci
+// tetap, isinya video publik, jadi verifikasi TLS dimatikan HANYA untuk host ini.
+const agenCct = new https.Agent({ rejectUnauthorized: false, keepAlive: true });
+const BERKAS_CCT = /^[A-Za-z0-9]+\.(m3u8|ts)$/;
+
+function proxiCct(req, res, berkas) {
+	if (!BERKAS_CCT.test(berkas)) return res.status(400).json({ success: false, message: 'Path tidak valid' });
+	const hulu = https.get(`https://streaming-cct.co.id/LiveApp/streams/${berkas}`, {
+		agent: agenCct, headers: { 'User-Agent': 'DPMD-CCTV-Proxy' }, timeout: 10000,
+	}, (r) => {
+		res.status(r.statusCode);
+		if (r.headers['content-type']) res.set('Content-Type', r.headers['content-type']);
+		res.set('Access-Control-Allow-Origin', '*');
+		res.set('Cache-Control', berkas.endsWith('.m3u8') ? 'no-cache' : 'public, max-age=10');
+		r.on('error', () => res.destroy()).pipe(res);
+	});
+	hulu.on('timeout', () => hulu.destroy(new Error('timeout')));
+	hulu.on('error', () => {
+		if (!res.headersSent && !res.destroyed) res.status(502).json({ success: false, message: 'Gagal mengambil stream' });
+		else res.destroy();
+	});
+	res.on('close', () => hulu.destroy());
+	return undefined;
+}
+
 // Wajib login: tanpa ini proxy jadi relay bandwidth terbuka, dan permintaannya
 // (±1/dtk per stream) jatuh ke keranjang rate-limit IP kantor bersama.
 router.get('/:host/*', auth, async (req, res) => {
 	const host = req.params.host;
 	const rest = req.params[0] || '';
+	if (host === 'cct') return proxiCct(req, res, rest);
 	if (!HOST_SAH.test(host)) return res.status(400).json({ success: false, message: 'Host tidak diizinkan' });
 	if (rest.includes('..') || !PATH_SAH.test(rest)) return res.status(400).json({ success: false, message: 'Path tidak valid' });
 
