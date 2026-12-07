@@ -9,13 +9,14 @@
  */
 
 const express = require('express');
+const multer = require('multer');
 const router = express.Router();
 const controller = require('../controllers/kerjasamaDesaMonitoring.controller');
 const { auth, checkRole } = require('../middlewares/auth');
 const { PERAN_PEMANTAU_SPKED } = require('../config/peranDpmd');
 
 // Staf DPMD + Tenaga Ahli. Yang terakhir hanya membaca — dan karena seluruh
-// berkas ini memang hanya GET, tidak ada yang perlu dibatasi lebih jauh.
+// berkas ini memang hanya baca, tidak ada yang perlu dibatasi lebih jauh.
 router.use(auth, checkRole(PERAN_PEMANTAU_SPKED));
 
 // Bahan penyaring: katalog bidang/jenis, daftar kecamatan, tahun yang ada datanya.
@@ -29,5 +30,10 @@ router.get('/desa-belum-legalitas', controller.desaBelumLegalitas);
 
 // Tabel monitoring transaksi.
 router.get('/', controller.daftar);
+
+// Unduh ZIP (Excel + dokumen). POST hanya karena membawa Excel buatan peramban;
+// tidak ada data yang ditulis, jadi kesepakatan "hanya baca" di atas tetap berlaku.
+const terimaExcel = multer({ storage: multer.memoryStorage(), limits: { fileSize: 20 * 1024 * 1024, files: 1 } });
+router.post('/zip', terimaExcel.single('excel'), controller.unduhZip);
 
 module.exports = router;

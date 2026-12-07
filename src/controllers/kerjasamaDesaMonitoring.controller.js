@@ -12,6 +12,9 @@
  * dipaginasi.
  */
 
+const path = require('path');
+const fsp = require('fs').promises;
+const archiver = require('archiver');
 const prisma = require('../config/prisma');
 const logger = require('../utils/logger');
 const {
@@ -69,6 +72,23 @@ const susunPenyaring = async (query) => {
   }
 
   return where;
+};
+
+const DIR_DOKUMEN = path.join(__dirname, '../../storage/uploads/kerjasama_desa');
+const BATAS_BERKAS_ZIP = 5000;
+
+/**
+ * Jalur di dalam ZIP datang dari klien (dipakai juga sebagai tautan di Excel-nya),
+ * jadi tiap segmen dibersihkan: tanpa `..`, tanpa jalur mutlak, tanpa karakter
+ * yang ditolak Windows. Hasilnya selalu di bawah `dokumen/`.
+ */
+const jalurAman = (jalur) => {
+  const segmen = String(jalur || '')
+    .split(/[\\/]+/)
+    .map((s) => s.replace(/[<>:"|?*\x00-\x1f]/g, '-').trim())
+    .filter((s) => s && s !== '.' && s !== '..');
+  if (segmen[0] !== 'dokumen') segmen.unshift('dokumen');
+  return segmen.length > 1 ? segmen.join('/') : null;
 };
 
 const RELASI_DESA = {
@@ -318,6 +338,76 @@ class KerjasamaDesaMonitoringController {
     } catch (error) {
       logger.error('Gagal memuat daftar desa belum legalitas:', error);
       next(error);
+    }
+  }
+
+  /**
+   * ZIP = Excel rekap (disusun di peramban, sama persis dengan tombol Excel)
+   * + seluruh dokumen yang ditautkannya. Klien mengirim Excel-nya dan daftar
+   * { file, jalur }; jalur itu juga yang dipakai tautan di Excel, jadi tautannya
+   * tetap bisa diklik setelah ZIP diekstrak.
+   *
+   * Berkas hanya dibaca dari storage/uploads/kerjasama_desa (folder yang memang
+   * sudah dilayani publik lewat /uploads), dengan nama yang dipaksa basename.
+   */
+  async unduhZip(req, res, next) {
+    let daftar;
+    try {
+      daftar = JSON.parse(req.body?.berkas || '[]');
+    } catch {
+      daftar = null;
+    }
+    if (!req.file || !Array.isArray(daftar) || daftar.length > BATAS_BERKAS_ZIP) {
+      return res.status(400).json({ success: false, message: 'Permintaan unduhan ZIP tidak valid.' });
+    }
+
+    try {
+      const namaZip = `${path.basename(req.file.originalname || 'kerjasama-desa.xlsx', '.xlsx').replace(/[^\w.-]/g, '_')}.zip`;
+      res.setHeader('Content-Type', 'application/zip');
+      res.setHeader('Content-Disposition', `attachment; filename="${namaZip}"`);
+      res.setHeader('Cache-Control', 'no-store');
+
+      // Level 1: PDF sudah terkompresi, level tinggi hanya membuang CPU.
+      const zip = archiver('zip', { zlib: { level: 1 } });
+      zip.on('warning', (err) => logger.warn(`ZIP kerja sama desa: ${err.message}`));
+      zip.on('error', (err) => {
+        logger.error('Gagal menyusun ZIP kerja sama desa:', err.message);
+        res.destroy(err);
+      });
+      res.on('close', () => { if (!res.writableFinished) zip.abort(); });
+      zip.pipe(res);
+
+      zip.append(req.file.buffer, { name: namaZip.replace(/\.zip$/, '.xlsx') });
+
+      const dipakai = new Set();
+      const hilang = [];
+      let jumlah = 0;
+      for (const entri of daftar) {
+        const file = String(entri?.file || '');
+        const jalur = jalurAman(entri?.jalur);
+        if (!file || path.basename(file) !== file || !jalur || dipakai.has(jalur)) continue;
+        const absolut = path.join(DIR_DOKUMEN, file);
+        try {
+          await fsp.access(absolut);
+        } catch {
+          hilang.push(`${jalur};${file}`);
+          continue;
+        }
+        dipakai.add(jalur);
+        zip.file(absolut, { name: jalur });
+        jumlah += 1;
+      }
+
+      if (hilang.length) {
+        zip.append(`﻿Jalur di Excel;Nama berkas di server\r\n${hilang.join('\r\n')}\r\n`, { name: 'BERKAS-HILANG.csv' });
+      }
+
+      await zip.finalize();
+      logger.info(`✅ ZIP kerja sama desa (${jumlah} dokumen, ${hilang.length} hilang) diunduh oleh ${req.user?.email}`);
+    } catch (error) {
+      logger.error('Gagal mengunduh ZIP kerja sama desa:', error);
+      if (!res.headersSent) return next(error);
+      res.destroy(error);
     }
   }
 
