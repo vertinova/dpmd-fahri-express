@@ -6,7 +6,7 @@
 
 const { prisma, ACTIVITY_TYPES, ENTITY_TYPES, logKelembagaanActivity, validateDesaAccess, toUpper, validateKecamatanScope, ADMIN_LINTAS_DESA_ROLES } = require('./base.controller');
 const { v4: uuidv4 } = require('uuid');
-const { nikErrorInfo } = require('../../utils/nikAnomali');
+const { nikErrorInfo, halanganVerifikasiNik } = require('../../utils/nikAnomali');
 
 /**
  * Batas tahun yang masuk akal untuk tanggal lahir maupun masa jabatan.
@@ -953,6 +953,11 @@ class PengurusController {
 
       // Kecamatan: desa pengurus harus berada di wilayah kecamatan mereka
       if (isKecamatan && !(await validateKecamatanScope(req, res, existing.desa_id))) return;
+
+      if (status_verifikasi === 'verified') {
+        const halangan = halanganVerifikasiNik(existing.nik, existing.tanggal_lahir, req.body.konfirmasi_tgl_lahir === true);
+        if (halangan) return res.status(422).json({ success: false, ...halangan });
+      }
 
       const updateData = {
         status_verifikasi,

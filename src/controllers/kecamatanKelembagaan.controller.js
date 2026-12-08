@@ -6,6 +6,7 @@
 
 const prisma = require('../config/prisma');
 const logger = require('../utils/logger');
+const { halanganVerifikasiNik } = require('../utils/nikAnomali');
 
 const TYPE_LABEL_MAP = {
   rws: 'RW',
@@ -232,6 +233,11 @@ class KecamatanKelembagaanController {
         return res.status(403).json({ success: false, message: 'Pengurus tidak berada di wilayah kecamatan ini' });
       }
 
+      if (status_verifikasi === 'verified') {
+        const halangan = halanganVerifikasiNik(existing.nik, existing.tanggal_lahir, req.body.konfirmasi_tgl_lahir === true);
+        if (halangan) return res.status(422).json({ success: false, ...halangan });
+      }
+
       const updateData = {
         status_verifikasi,
         verifikator_nama: user.name || user.email || 'Kecamatan',
@@ -291,10 +297,26 @@ class KecamatanKelembagaanController {
       });
       const desaIds = desas.map(d => d.id);
 
+      // Verifikasi massal melewati pengurus yang NIK-nya terhalang (lihat halanganVerifikasiNik)
+      let targetIds = ids.map(String);
+      const dilewati = [];
+      if (status_verifikasi === 'verified') {
+        const calon = await prisma.pengurus.findMany({
+          where: { id: { in: targetIds }, desa_id: { in: desaIds } },
+          select: { id: true, nama_lengkap: true, nik: true, tanggal_lahir: true },
+        });
+        for (const p of calon) {
+          const halangan = halanganVerifikasiNik(p.nik, p.tanggal_lahir, req.body.konfirmasi_tgl_lahir === true);
+          if (halangan) dilewati.push({ id: p.id, nama_lengkap: p.nama_lengkap, ...halangan });
+        }
+        const skip = new Set(dilewati.map((d) => d.id));
+        targetIds = targetIds.filter((id) => !skip.has(id));
+      }
+
       // Only update pengurus that belong to desa in this kecamatan
       const result = await prisma.pengurus.updateMany({
         where: {
-          id: { in: ids.map(String) },
+          id: { in: targetIds },
           desa_id: { in: desaIds },
         },
         data: {
@@ -307,7 +329,7 @@ class KecamatanKelembagaanController {
 
       logger.info(`✅ Kecamatan ${kecamatanId} bulk ${status_verifikasi} ${result.count} pengurus`);
 
-      return res.json({ success: true, data: { count: result.count } });
+      return res.json({ success: true, data: { count: result.count, dilewati } });
     } catch (error) {
       logger.error('Error in bulkVerifikasiPengurus:', error);
       return res.status(500).json({ success: false, message: 'Gagal memverifikasi pengurus', error: error.message });

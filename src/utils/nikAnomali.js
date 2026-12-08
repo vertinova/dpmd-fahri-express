@@ -63,4 +63,25 @@ function nikErrorInfo(rawNik, tglLahir) {
   return sebab ? { sebab, label: NIK_ERROR_LABEL[sebab] || sebab } : null;
 }
 
-module.exports = { nikErrorSebab, nikErrorInfo, NIK_ERROR_LABEL, NIK_ERROR_TGL };
+// Sebab yang menutup verifikasi pengurus. 'tgl_lahir' sengaja tidak di sini:
+// cukup jadi peringatan yang harus dikonfirmasi verifikator (konfirmasi_tgl_lahir).
+const NIK_BLOK_VERIFIKASI = ['digit_kurang', 'digit_lebih', 'nol_belakang', 'tgl_lahir_tertukar'];
+
+/**
+ * Penghalang verifikasi dari sisi NIK, atau null bila boleh diverifikasi.
+ * { perlu_konfirmasi: true } berarti verifikator masih bisa lanjut dengan
+ * mengirim konfirmasi_tgl_lahir: true.
+ */
+function halanganVerifikasiNik(rawNik, tglLahir, konfirmasiTglLahir = false) {
+  const info = nikErrorInfo(rawNik, tglLahir);
+  if (!info) return null;
+  if (NIK_BLOK_VERIFIKASI.includes(info.sebab)) {
+    return { nik_error: info, perlu_konfirmasi: false, message: `Pengurus tidak dapat diverifikasi: ${info.label}. Perbaiki NIK/tanggal lahir terlebih dahulu.` };
+  }
+  if (info.sebab === 'tgl_lahir' && !konfirmasiTglLahir) {
+    return { nik_error: info, perlu_konfirmasi: true, message: `Peringatan: ${info.label}. Konfirmasi diperlukan untuk tetap memverifikasi.` };
+  }
+  return null;
+}
+
+module.exports = { nikErrorSebab, nikErrorInfo, halanganVerifikasiNik, NIK_BLOK_VERIFIKASI, NIK_ERROR_LABEL, NIK_ERROR_TGL };
