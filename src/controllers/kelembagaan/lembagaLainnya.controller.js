@@ -17,6 +17,7 @@ const {
   validateKecamatanScope,
   buildToggleStatusData,
   nonaktifkanPengurusLembaga,
+  tolakVerifikasiTanpaSk,
 } = require('./base.controller');
 
 const TYPE = 'lembaga-lainnya';
@@ -325,6 +326,7 @@ class LembagaLainnyaController {
       if (!(await validateKecamatanScope(req, res, item.desa_id))) return;
 
       const { status_verifikasi, catatan_verifikasi } = req.body;
+      if (tolakVerifikasiTanpaSk(res, item, status_verifikasi)) return;
       if (!status_verifikasi) {
         return res.status(400).json({ success: false, message: 'Status verifikasi harus diisi' });
       }

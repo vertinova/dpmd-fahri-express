@@ -15,6 +15,7 @@ const {
   validateKecamatanScope,
   buildToggleStatusData,
   nonaktifkanPengurusLembaga,
+  tolakVerifikasiTanpaSk,
 } = require('./base.controller');
 
 class PosyanduController {
@@ -386,6 +387,7 @@ class PosyanduController {
       if (!(await validateKecamatanScope(req, res, item.desa_id))) return;
 
       const { status_verifikasi, catatan_verifikasi } = req.body;
+      if (tolakVerifikasiTanpaSk(res, item, status_verifikasi)) return;
 
       const updateData = {
         status_verifikasi,

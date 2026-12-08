@@ -413,8 +413,21 @@ async function nonaktifkanPengurusLembaga(pengurusableType, lembagaId, client = 
   return count;
 }
 
+const PESAN_TANPA_SK = 'Lembaga tidak dapat diverifikasi: produk hukum (SK pembentukan) belum ditautkan di profil lembaga.';
+
+/**
+ * Lembaga hanya boleh diverifikasi setelah produk hukum ditautkan (aturan yang
+ * sama dengan modal verifikasi di frontend). true = respons 422 sudah dikirim.
+ */
+function tolakVerifikasiTanpaSk(res, item, statusVerifikasi) {
+  if (statusVerifikasi !== 'verified' || item.produk_hukum_id) return false;
+  res.status(422).json({ success: false, message: PESAN_TANPA_SK });
+  return true;
+}
+
 module.exports = {
   prisma,
+  tolakVerifikasiTanpaSk,
   ACTIVITY_TYPES,
   ENTITY_TYPES,
   logKelembagaanActivity,
