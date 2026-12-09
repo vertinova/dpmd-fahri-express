@@ -65,8 +65,9 @@ const invalidateRoleCache = (userId) => {
   roleCache.delete(String(userId));
 };
 
-// Satu-satunya jalur yang boleh dibuka akun role perangkat_desa (semuanya berakhiran '/').
-const JALUR_PERANGKAT_DESA = ['/api/auth/', '/api/absensi-perangkat/', '/api/push-notification/'];
+// Satu-satunya jalur yang boleh dibuka akun role perangkat_desa (dicocokkan sebagai awalan;
+// ganti sandi dari menu Profil PWA ditulis lengkap supaya /api/settings/ lain tetap tertutup).
+const JALUR_PERANGKAT_DESA = ['/api/auth/', '/api/absensi-perangkat/', '/api/push-notification/', '/api/settings/change-password'];
 
 // Jalur non-GET yang tetap boleh dipakai akun sekda (hanya baca / milik akun sendiri).
 // Gema /konfirmasi (mengubah data) sengaja TIDAK ada di sini.

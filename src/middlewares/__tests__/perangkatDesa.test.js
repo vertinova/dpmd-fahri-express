@@ -67,6 +67,11 @@ describe('auth — gerbang akun perangkat desa', () => {
     expect((await jalankan({ role: 'perangkat_desa' }, '/api/absensi/today')).res.statusCode).toBe(403);
   });
 
+  it('meloloskan ganti sandi dari Profil, tapi /api/settings/ lain tetap ditolak', async () => {
+    expect((await jalankan({ role: 'perangkat_desa' }, '/api/settings/change-password')).lanjut).toBe(true);
+    expect((await jalankan({ role: 'perangkat_desa' }, '/api/settings/backup')).res.statusCode).toBe(403);
+  });
+
   it('role lain tidak terpengaruh', async () => {
     expect((await jalankan({ role: 'desa' }, '/api/aparatur-desa')).lanjut).toBe(true);
     expect((await jalankan({ role: 'pegawai', mfa: true }, '/api/absensi/today')).lanjut).toBe(true);

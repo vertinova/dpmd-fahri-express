@@ -59,12 +59,12 @@ const changePassword = async (req, res) => {
     const salt = await bcrypt.genSalt(10);
     const hashedPassword = await bcrypt.hash(new_password, salt);
 
-    // Never store plain password for superadmin
+    // Sandi polos tidak disimpan untuk superadmin & perangkat desa (sama dengan forceChangePassword)
     await prisma.users.update({
       where: { id: BigInt(userId) },
       data: {
         password: hashedPassword,
-        plain_password: user.role === 'superadmin' ? null : new_password,
+        plain_password: ['superadmin', 'perangkat_desa'].includes(user.role) ? null : new_password,
         updated_at: new Date()
       }
     });
