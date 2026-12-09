@@ -56,11 +56,32 @@ test('tambahKegiatan menolak foto PDF dan isi yang bukan gambar', async () => {
   }
 });
 
-test('kirimLhkp tanpa kegiatan ditolak', async () => {
-  mockKueri.mockResolvedValueOnce([{ jumlah: 0 }]);
-  const r = await panggil('kirimLhkp', { body: { tahun: 2026, bulan: 12 } });
+test('kirimLhkp menolak tanggal masa depan', async () => {
+  const r = await panggil('kirimLhkp', { body: { tanggal: '2026-12-05' } });
   expect(r.statusCode).toBe(422);
-  expect(r.body.message).toMatch(/minimal satu kegiatan/);
+  expect(r.body.message).toMatch(/masa depan/);
+});
+
+test('kirimLhkp tanpa kegiatan yang perlu dikirim ditolak', async () => {
+  const r = await panggil('kirimLhkp', { body: { tanggal: '2026-12-02' } });
+  expect(r.statusCode).toBe(422);
+  expect(r.body.message).toMatch(/perlu dikirim/);
+});
+
+test('putuskanAdmin menolak tanggal tidak sah', async () => {
+  const r = await panggil('putuskanAdmin', { operatorDesa: true, params: { id: '5' }, body: { keputusan: 'setujui', tanggal: '2026-02-30' } });
+  expect(r.statusCode).toBe(422);
+  expect(r.body.message).toMatch(/Tanggal tidak sah/);
+});
+
+test.each([
+  [{ dikirim: 1, draft: 2 }, 'dikirim'],
+  [{ ditolak: 1, draft: 1 }, 'ditolak'],
+  [{ draft: 1, disetujui: 3 }, 'draft'],
+  [{ disetujui: 2 }, 'disetujui'],
+  [{}, 'belum'],
+])('statusBulan %j -> %s', (h, hasil) => {
+  expect(lhkp.statusBulan(h)).toBe(hasil);
 });
 
 test('putuskanAdmin oleh non-operator 403; tolak tanpa catatan 422', async () => {

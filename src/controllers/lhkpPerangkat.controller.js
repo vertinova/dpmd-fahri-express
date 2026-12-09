@@ -1,7 +1,8 @@
 /**
- * LHKP (Laporan Hasil Kinerja bulanan) perangkat desa.
- * Perangkat mengisi kegiatan harian (foto bukti wajib) lalu mengirim laporan sebulan;
- * operator desa (izin Aparatur Desa) menyetujui/menolak, lalu mengirimnya ke DPMD;
+ * LHKP (Laporan Hasil Kinerja) perangkat desa, dikirim & diperiksa PER HARI.
+ * Perangkat mengisi kegiatan harian (foto bukti wajib) lalu mengirim satu hari (semua kegiatan
+ * pada tanggal itu); status ada di tiap kegiatan. Operator desa (izin Aparatur Desa)
+ * menyetujui/menolak per hari, lalu meneruskan yang disetujui ke DPMD (per bulan, diteruskan_at);
  * Bidang Pemerintahan Desa hanya melihat & mencetak yang sudah diteruskan.
  * SQL mentah lewat config/sqlMentah, gaya sama dengan cuti perangkat.
  */
@@ -15,18 +16,28 @@ const { kueri, jalankan } = require('../config/sqlMentah');
 
 const NAMA_BULAN = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
 const BISA_DIUBAH = ['draft', 'ditolak'];
-const PESAN_TERKUNCI = 'LHKP bulan ini sedang diperiksa atau sudah disetujui, tidak bisa diubah';
+const PESAN_TERKUNCI = 'Kegiatan ini sudah dikirim atau disetujui, tidak bisa diubah';
 const FOTO_DIR = path.join(__dirname, '../../storage/uploads/lhkp-perangkat');
 const FOTO_MAKS_BYTE = 3 * 1024 * 1024;
 const JENIS_FOTO = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' };
-const SELECT_LHKP = `SELECT "id", "user_id", "tahun", "bulan", "status", "dikirim_at", "catatan", "diputus_at", "diteruskan_at" FROM "lhkp_perangkat"`;
-// Penjaga balapan: kegiatan hanya boleh diubah/dihapus selama laporannya masih draft/ditolak.
-const LAPORAN_TERBUKA = `EXISTS (SELECT 1 FROM "lhkp_perangkat" l WHERE l."id" = "lhkp_perangkat_kegiatan"."lhkp_id" AND l."status" IN ('draft', 'ditolak'))`;
+const SELECT_LHKP = `SELECT "id", "user_id", "tahun", "bulan", "diteruskan_at" FROM "lhkp_perangkat"`;
+// Penjaga balapan: kegiatan hanya boleh diubah/dihapus selama statusnya draft/ditolak.
+const KEGIATAN_TERBUKA = `"lhkp_perangkat_kegiatan"."status" IN ('draft', 'ditolak')`;
 
 class GalatFoto extends Error {}
 
 const gagal = (res, kode, message) => res.status(kode).json({ success: false, message });
 const hariIniWib = () => new Date(Date.now() + 7 * 3600e3).toISOString().slice(0, 10);
+
+/** Status ringkas sebulan dari jumlah hari per status kegiatan; yang perlu tindakan operator didahulukan. */
+function statusBulan(h) {
+  if (h.dikirim) return 'dikirim';
+  if (h.ditolak) return 'ditolak';
+  if (h.draft) return 'draft';
+  if (h.disetujui) return 'disetujui';
+  return 'belum';
+}
+const tanggalPanjang = (t) => new Date(`${t}T00:00:00Z`).toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
 
 /** { tahun, bulan } dari query/body, atau null bila tidak sah. */
 function bacaPeriode(src) {
@@ -36,13 +47,20 @@ function bacaPeriode(src) {
   return { tahun, bulan };
 }
 
-/** Validasi isian kegiatan. Mengembalikan { data } atau { error }. */
-function bacaKegiatan(body) {
-  const tanggal = String(body?.tanggal || '');
+/** Validasi format tanggal YYYY-MM-DD yang sah. Mengembalikan { tanggal } atau { error }. */
+function bacaTanggal(str) {
+  const tanggal = String(str || '');
   if (!/^\d{4}-\d{2}-\d{2}$/.test(tanggal) || Number.isNaN(Date.parse(`${tanggal}T00:00:00Z`))
     || new Date(`${tanggal}T00:00:00Z`).toISOString().slice(0, 10) !== tanggal) {
     return { error: 'Tanggal tidak sah' };
   }
+  return { tanggal };
+}
+
+/** Validasi isian kegiatan. Mengembalikan { data } atau { error }. */
+function bacaKegiatan(body) {
+  const { tanggal, error: galatTanggal } = bacaTanggal(body?.tanggal);
+  if (galatTanggal) return { error: galatTanggal };
   if (tanggal > hariIniWib()) return { error: 'Tanggal kegiatan tidak boleh di masa depan' };
 
   const uraian = String(body?.uraian || '').trim();
@@ -119,26 +137,32 @@ const infoPerangkat = (u) => ({
 const bantu = () => require('./absensi.controller').bantuPerangkat;
 
 /** Detail satu laporan (lhkp boleh null = belum ada baris, tampil sebagai draft kosong). */
-async function susunDetail(userId, periode, lhkp) {
+async function susunDetail(userId, periode, lhkp, { hanyaDisetujui = false } = {}) {
   const { ambilUserPD } = bantu();
   const [[u], kegiatan, pres] = await Promise.all([
     ambilUserPD({ id: BigInt(userId) }),
     lhkp
       ? kueri(
-        `SELECT "id", TO_CHAR("tanggal", 'YYYY-MM-DD') AS "tanggal", "uraian", "hasil", "volume", "satuan", "foto" FROM "lhkp_perangkat_kegiatan" WHERE "lhkp_id" = ? ORDER BY "tanggal", "id"`,
+        `SELECT "id", TO_CHAR("tanggal", 'YYYY-MM-DD') AS "tanggal", "uraian", "hasil", "volume", "satuan", "foto", "status", "dikirim_at", "catatan", "diputus_at" FROM "lhkp_perangkat_kegiatan" WHERE "lhkp_id" = ?${hanyaDisetujui ? ` AND "status" = 'disetujui'` : ''} ORDER BY "tanggal", "id"`,
         [String(lhkp.id)],
       )
       : [],
     presensiBulan(userId, periode),
   ]);
+  // Jumlah hari (tanggal unik) per status.
+  const h = { draft: 0, dikirim: 0, disetujui: 0, ditolak: 0 };
+  const sudah = new Set();
+  for (const k of kegiatan) {
+    const kunci = `${k.status}|${k.tanggal}`;
+    if (!sudah.has(kunci) && k.status in h) h[k.status] += 1;
+    sudah.add(kunci);
+  }
   return {
     id: lhkp ? String(lhkp.id) : null,
     tahun: periode.tahun,
     bulan: periode.bulan,
-    status: lhkp?.status || 'draft',
-    dikirim_at: lhkp?.dikirim_at || null,
-    catatan: lhkp?.catatan || null,
-    diputus_at: lhkp?.diputus_at || null,
+    status: statusBulan(h),
+    hari: h,
     diteruskan_at: lhkp?.diteruskan_at || null,
     perangkat: u ? infoPerangkat(u) : null,
     kegiatan: kegiatan.map((k) => ({ ...k, id: String(k.id) })),
@@ -148,7 +172,7 @@ async function susunDetail(userId, periode, lhkp) {
 }
 
 /** Push + lonceng ke operator desa (izin aparatur-desa) dari desa si perangkat. Galat ditelan pemanggil. */
-async function kabariOperator(userId, periode) {
+async function kabariOperator(userId, tanggal) {
   const { ambilUserPD } = bantu();
   const [u] = await ambilUserPD({ id: BigInt(userId) });
   if (!u?.desa_id) return;
@@ -161,7 +185,7 @@ async function kabariOperator(userId, periode) {
   if (!penerima.length) return;
   const payload = {
     title: 'LHKP perangkat desa',
-    body: `${infoPerangkat(u).nama} mengirim LHKP ${NAMA_BULAN[periode.bulan - 1]} ${periode.tahun}. Mohon diperiksa.`,
+    body: `${infoPerangkat(u).nama} mengirim LHKP ${tanggalPanjang(tanggal)}. Mohon diperiksa.`,
     icon: '/logo-192.png', badge: '/logo-96.png', tag: 'lhkp_perangkat',
     data: { type: 'lhkp_perangkat', url: '/desa/lhkp-perangkat' },
   };
@@ -170,13 +194,15 @@ async function kabariOperator(userId, periode) {
 }
 
 /** Push ke perangkat saat laporannya diputus. Galat ditelan pemanggil. */
-async function kabariPerangkat(lhkp, status, catatan) {
-  const periode = `${NAMA_BULAN[lhkp.bulan - 1]} ${lhkp.tahun}`;
+async function kabariPerangkat(lhkp, status, catatan, daftarTanggal) {
+  const label = daftarTanggal.length === 1
+    ? tanggalPanjang(daftarTanggal[0])
+    : `${daftarTanggal.length} hari (${NAMA_BULAN[lhkp.bulan - 1]} ${lhkp.tahun})`;
   const payload = {
     title: status === 'disetujui' ? 'LHKP disetujui' : 'LHKP ditolak',
     body: status === 'disetujui'
-      ? `LHKP ${periode} Anda disetujui.${catatan ? ` Catatan: ${catatan}` : ''}`
-      : `LHKP ${periode} Anda ditolak: ${catatan}. Perbaiki lalu kirim ulang.`,
+      ? `LHKP ${label} Anda disetujui.${catatan ? ` Catatan: ${catatan}` : ''}`
+      : `LHKP ${label} Anda ditolak: ${catatan}. Perbaiki lalu kirim ulang.`,
     icon: '/logo-192.png', badge: '/logo-96.png', tag: 'lhkp_perangkat',
     data: { type: 'lhkp_perangkat', url: '/presensi-desa?tab=lhkp' },
   };
@@ -184,10 +210,10 @@ async function kabariPerangkat(lhkp, status, catatan) {
   await PushNotificationService.sendToUser(Number(lhkp.user_id), payload);
 }
 
-/** Kegiatan milik perangkat (beserta status laporannya), atau undefined. */
+/** Kegiatan milik perangkat (beserta statusnya), atau undefined. */
 const cariKegiatanSaya = async (id, userId) => {
   const [k] = await kueri(
-    `SELECT k."id", k."foto", l."user_id", l."tahun", l."bulan", l."status" FROM "lhkp_perangkat_kegiatan" k JOIN "lhkp_perangkat" l ON l."id" = k."lhkp_id" WHERE k."id" = ?`,
+    `SELECT k."id", k."foto", k."status", l."user_id", l."tahun", l."bulan" FROM "lhkp_perangkat_kegiatan" k JOIN "lhkp_perangkat" l ON l."id" = k."lhkp_id" WHERE k."id" = ?`,
     [id],
   );
   return k && String(k.user_id) === String(userId) ? k : undefined;
@@ -222,10 +248,9 @@ const lhkpController = {
       const bulan = Number(data.tanggal.slice(5, 7));
 
       const [lhkp] = await kueri(
-        `INSERT INTO "lhkp_perangkat" ("user_id", "tahun", "bulan") VALUES (?, ?, ?) ON CONFLICT ("user_id", "tahun", "bulan") DO UPDATE SET "updated_at" = "lhkp_perangkat"."updated_at" RETURNING "id", "status"`,
+        `INSERT INTO "lhkp_perangkat" ("user_id", "tahun", "bulan") VALUES (?, ?, ?) ON CONFLICT ("user_id", "tahun", "bulan") DO UPDATE SET "updated_at" = "lhkp_perangkat"."updated_at" RETURNING "id"`,
         [userId, tahun, bulan],
       );
-      if (!BISA_DIUBAH.includes(lhkp.status)) return gagal(res, 409, PESAN_TERKUNCI);
 
       try {
         foto = simpanFoto(req.body.foto, userId);
@@ -271,7 +296,7 @@ const lhkpController = {
       }
 
       const n = await jalankan(
-        `UPDATE "lhkp_perangkat_kegiatan" SET "tanggal" = ?, "uraian" = ?, "hasil" = ?, "volume" = ?, "satuan" = ?, "foto" = ?, "updated_at" = CURRENT_TIMESTAMP(0) WHERE "id" = ? AND ${LAPORAN_TERBUKA}`,
+        `UPDATE "lhkp_perangkat_kegiatan" SET "tanggal" = ?, "uraian" = ?, "hasil" = ?, "volume" = ?, "satuan" = ?, "foto" = ?, "updated_at" = CURRENT_TIMESTAMP(0) WHERE "id" = ? AND ${KEGIATAN_TERBUKA}`,
         [data.tanggal, data.uraian, data.hasil, data.volume, data.satuan, fotoBaru || k.foto, id],
       );
       if (!n) {
@@ -295,7 +320,7 @@ const lhkpController = {
       const k = await cariKegiatanSaya(id, req.user.id);
       if (!k) return gagal(res, 404, 'Kegiatan tidak ditemukan');
       if (!BISA_DIUBAH.includes(k.status)) return gagal(res, 409, PESAN_TERKUNCI);
-      const n = await jalankan(`DELETE FROM "lhkp_perangkat_kegiatan" WHERE "id" = ? AND ${LAPORAN_TERBUKA}`, [id]);
+      const n = await jalankan(`DELETE FROM "lhkp_perangkat_kegiatan" WHERE "id" = ? AND ${KEGIATAN_TERBUKA}`, [id]);
       if (!n) return gagal(res, 409, PESAN_TERKUNCI);
       hapusFoto(k.foto);
       return res.json({ success: true, message: 'Kegiatan dihapus' });
@@ -305,26 +330,20 @@ const lhkpController = {
     }
   },
 
-  /** POST /lhkp/kirim  Body: { tahun, bulan } */
+  /** POST /lhkp/kirim  Body: { tanggal } — kirim semua kegiatan draft/ditolak pada tanggal itu. */
   async kirimLhkp(req, res) {
     try {
-      const periode = bacaPeriode(req.body);
-      if (!periode) return gagal(res, 422, 'Periode tidak sah');
+      const { tanggal, error } = bacaTanggal(req.body?.tanggal);
+      if (error) return gagal(res, 422, error);
+      if (tanggal > hariIniWib()) return gagal(res, 422, 'Tanggal tidak boleh di masa depan');
       const userId = String(req.user.id);
       const n = await jalankan(
-        `UPDATE "lhkp_perangkat" SET "status" = 'dikirim', "dikirim_at" = CURRENT_TIMESTAMP(0), "updated_at" = CURRENT_TIMESTAMP(0) WHERE "user_id" = ? AND "tahun" = ? AND "bulan" = ? AND "status" IN ('draft', 'ditolak') AND EXISTS (SELECT 1 FROM "lhkp_perangkat_kegiatan" k WHERE k."lhkp_id" = "lhkp_perangkat"."id")`,
-        [userId, periode.tahun, periode.bulan],
+        `UPDATE "lhkp_perangkat_kegiatan" SET "status" = 'dikirim', "dikirim_at" = CURRENT_TIMESTAMP(0), "catatan" = NULL, "diputus_oleh" = NULL, "diputus_at" = NULL, "updated_at" = CURRENT_TIMESTAMP(0) WHERE "tanggal" = ? AND "status" IN ('draft', 'ditolak') AND "lhkp_id" IN (SELECT "id" FROM "lhkp_perangkat" WHERE "user_id" = ?)`,
+        [tanggal, userId],
       );
-      if (!n) {
-        const [ada] = await kueri(
-          `SELECT (SELECT COUNT(*) FROM "lhkp_perangkat_kegiatan" k WHERE k."lhkp_id" = l."id") AS "jumlah" FROM "lhkp_perangkat" l WHERE l."user_id" = ? AND l."tahun" = ? AND l."bulan" = ?`,
-          [userId, periode.tahun, periode.bulan],
-        );
-        if (!ada || !Number(ada.jumlah)) return gagal(res, 422, 'Isi minimal satu kegiatan sebelum mengirim');
-        return gagal(res, 409, 'LHKP bulan ini sudah dikirim');
-      }
-      kabariOperator(userId, periode).catch((e) => logger.warn('[LHKP] Notifikasi ke operator gagal:', e));
-      return res.json({ success: true, message: 'LHKP terkirim dan menunggu pemeriksaan operator desa.' });
+      if (!n) return gagal(res, 422, 'Tidak ada kegiatan yang perlu dikirim pada tanggal ini');
+      kabariOperator(userId, tanggal).catch((e) => logger.warn('[LHKP] Notifikasi ke operator gagal:', e));
+      return res.json({ success: true, message: `LHKP ${tanggalPanjang(tanggal)} terkirim dan menunggu pemeriksaan operator desa.`, data: { jumlah: n } });
     } catch (error) {
       logger.error('[LHKP] Kirim LHKP error:', error);
       return gagal(res, 500, 'Gagal mengirim LHKP');
@@ -346,28 +365,38 @@ const lhkpController = {
       const peta = new Map();
       if (users.length) {
         const rows = await kueri(
-          `SELECT l."id", l."user_id", l."status", l."dikirim_at", l."catatan", l."diteruskan_at", (SELECT COUNT(*) FROM "lhkp_perangkat_kegiatan" k WHERE k."lhkp_id" = l."id") AS "jumlah_kegiatan" FROM "lhkp_perangkat" l WHERE l."tahun" = ? AND l."bulan" = ? AND l."user_id" IN (${users.map(() => '?').join(', ')})`,
+          `SELECT l."id", l."user_id", l."diteruskan_at", COUNT(k."id") AS "jumlah_kegiatan", COUNT(k."id") FILTER (WHERE k."status" = 'disetujui') AS "jumlah_disetujui", COUNT(DISTINCT k."tanggal") FILTER (WHERE k."status" = 'draft') AS "h_draft", COUNT(DISTINCT k."tanggal") FILTER (WHERE k."status" = 'dikirim') AS "h_dikirim", COUNT(DISTINCT k."tanggal") FILTER (WHERE k."status" = 'disetujui') AS "h_disetujui", COUNT(DISTINCT k."tanggal") FILTER (WHERE k."status" = 'ditolak') AS "h_ditolak", MAX(k."dikirim_at") AS "dikirim_at" FROM "lhkp_perangkat" l LEFT JOIN "lhkp_perangkat_kegiatan" k ON k."lhkp_id" = l."id" WHERE l."tahun" = ? AND l."bulan" = ? AND l."user_id" IN (${users.map(() => '?').join(', ')}) GROUP BY l."id"`,
           [periode.tahun, periode.bulan, ...users.map((u) => String(u.id))],
         );
         for (const r of rows) peta.set(String(r.user_id), r);
       }
       let data = users.map((u) => {
         const l = peta.get(String(u.id));
+        const hari = {
+          draft: Number(l?.h_draft || 0),
+          dikirim: Number(l?.h_dikirim || 0),
+          disetujui: Number(l?.h_disetujui || 0),
+          ditolak: Number(l?.h_ditolak || 0),
+        };
         return {
           ...infoPerangkat(u),
           lhkp_id: l ? String(l.id) : null,
-          status: (!l || (l.status === 'draft' && Number(l.jumlah_kegiatan) === 0)) ? 'belum' : l.status,
-          jumlah_kegiatan: l ? Number(l.jumlah_kegiatan) : 0,
+          status: statusBulan(hari),
+          hari,
+          jumlah_kegiatan: l ? Number(operator ? l.jumlah_kegiatan : l.jumlah_disetujui) : 0,
           dikirim_at: l?.dikirim_at || null,
           diteruskan_at: l?.diteruskan_at || null,
-          catatan: l?.catatan || null,
         };
       });
       if (!operator) data = data.filter((d) => d.diteruskan_at);
       return res.json({
         success: true,
         data,
-        meta: { peran: operator ? 'operator' : 'pemdes', siap_diteruskan: data.filter((d) => d.status === 'disetujui' && !d.diteruskan_at).length },
+        meta: {
+          peran: operator ? 'operator' : 'pemdes',
+          siap_diteruskan: data.filter((d) => d.hari.disetujui > 0 && !d.diteruskan_at).length,
+          hari_menunggu: data.reduce((jml, d) => jml + d.hari.dikirim, 0),
+        },
       });
     } catch (error) {
       logger.error('[LHKP] Daftar admin error:', error);
@@ -386,10 +415,10 @@ const lhkpController = {
       const users = await ambilUserPD(userWhere);
       if (!users.length) return res.json({ success: true, data: [] });
       const rows = await kueri(
-        `${SELECT_LHKP} WHERE "tahun" = ? AND "bulan" = ? AND "user_id" IN (${users.map(() => '?').join(', ')}) AND EXISTS (SELECT 1 FROM "lhkp_perangkat_kegiatan" k WHERE k."lhkp_id" = "lhkp_perangkat"."id")${req.operatorDesa ? '' : ' AND "diteruskan_at" IS NOT NULL'}`,
+        `${SELECT_LHKP} WHERE "tahun" = ? AND "bulan" = ? AND "user_id" IN (${users.map(() => '?').join(', ')}) AND EXISTS (SELECT 1 FROM "lhkp_perangkat_kegiatan" k WHERE k."lhkp_id" = "lhkp_perangkat"."id"${req.operatorDesa ? '' : ` AND k."status" = 'disetujui'`})${req.operatorDesa ? '' : ' AND "diteruskan_at" IS NOT NULL'}`,
         [periode.tahun, periode.bulan, ...users.map((u) => String(u.id))],
       );
-      const data = await Promise.all(rows.map((l) => susunDetail(l.user_id, periode, l)));
+      const data = await Promise.all(rows.map((l) => susunDetail(l.user_id, periode, l, { hanyaDisetujui: !req.operatorDesa })));
       data.sort((a, b) => String(a.perangkat?.nama).localeCompare(String(b.perangkat?.nama), 'id'));
       return res.json({ success: true, data });
     } catch (error) {
@@ -407,14 +436,14 @@ const lhkpController = {
       if (!l || !(await bantu().sasaranSesuai(req, l.user_id)) || (!req.operatorDesa && !l.diteruskan_at)) {
         return gagal(res, 404, 'LHKP tidak ditemukan');
       }
-      return res.json({ success: true, data: await susunDetail(l.user_id, { tahun: l.tahun, bulan: l.bulan }, l) });
+      return res.json({ success: true, data: await susunDetail(l.user_id, { tahun: l.tahun, bulan: l.bulan }, l, { hanyaDisetujui: !req.operatorDesa }) });
     } catch (error) {
       logger.error('[LHKP] Detail admin error:', error);
       return gagal(res, 500, 'Gagal memuat LHKP');
     }
   },
 
-  /** POST /admin/lhkp/:id/putuskan  Body: { keputusan: 'setujui'|'tolak', catatan? } */
+  /** POST /admin/lhkp/:id/putuskan  Body: { keputusan: 'setujui'|'tolak', catatan?, tanggal? } — tanpa tanggal: semua hari yang dikirim. */
   async putuskanAdmin(req, res) {
     try {
       if (!req.operatorDesa) return gagal(res, 403, 'Hanya operator desa yang memeriksa LHKP perangkat desanya');
@@ -425,21 +454,25 @@ const lhkpController = {
       if (!['setujui', 'tolak'].includes(keputusan)) return gagal(res, 422, 'Keputusan harus setujui atau tolak');
       if (keputusan === 'tolak' && !catatan) return gagal(res, 422, 'Alasan penolakan wajib diisi');
       if (catatan.length > 2000) return gagal(res, 422, 'Catatan maksimal 2000 karakter');
+      let tanggal = null;
+      if (req.body?.tanggal) {
+        const t = bacaTanggal(req.body.tanggal);
+        if (t.error) return gagal(res, 422, t.error);
+        tanggal = t.tanggal;
+      }
 
       const [l] = await kueri(`${SELECT_LHKP} WHERE "id" = ?`, [id]);
       if (!l || !(await bantu().sasaranSesuai(req, l.user_id))) return gagal(res, 404, 'LHKP tidak ditemukan');
 
       const status = keputusan === 'setujui' ? 'disetujui' : 'ditolak';
-      const n = await jalankan(
-        `UPDATE "lhkp_perangkat" SET "status" = ?, "catatan" = ?, "diputus_oleh" = ?, "diputus_at" = CURRENT_TIMESTAMP(0), "updated_at" = CURRENT_TIMESTAMP(0) WHERE "id" = ? AND "status" = 'dikirim'`,
-        [status, catatan || null, String(req.user.id), id],
+      const baris = await kueri(
+        `UPDATE "lhkp_perangkat_kegiatan" SET "status" = ?, "catatan" = ?, "diputus_oleh" = ?, "diputus_at" = CURRENT_TIMESTAMP(0), "updated_at" = CURRENT_TIMESTAMP(0) WHERE "lhkp_id" = ? AND "status" = 'dikirim' ${tanggal ? 'AND "tanggal" = ?' : ''} RETURNING TO_CHAR("tanggal", 'YYYY-MM-DD') AS "tanggal"`,
+        [status, catatan || null, String(req.user.id), id, ...(tanggal ? [tanggal] : [])],
       );
-      if (!n) {
-        const [kini] = await kueri(`SELECT "status" FROM "lhkp_perangkat" WHERE "id" = ?`, [id]);
-        return gagal(res, 409, kini?.status === 'draft' ? 'LHKP belum dikirim perangkat' : `LHKP ini sudah ${kini?.status || 'diputus'}`);
-      }
-      kabariPerangkat(l, status, catatan).catch((e) => logger.warn('[LHKP] Notifikasi ke perangkat gagal:', e));
-      return res.json({ success: true, message: status === 'disetujui' ? 'LHKP disetujui' : 'LHKP ditolak' });
+      if (!baris.length) return gagal(res, 409, 'Tidak ada kegiatan yang menunggu pemeriksaan');
+      const daftarTanggal = [...new Set(baris.map((b) => b.tanggal))].sort();
+      kabariPerangkat(l, status, catatan, daftarTanggal).catch((e) => logger.warn('[LHKP] Notifikasi ke perangkat gagal:', e));
+      return res.json({ success: true, message: `${daftarTanggal.length} hari ${status}`, data: { tanggal: daftarTanggal } });
     } catch (error) {
       logger.error('[LHKP] Putuskan error:', error);
       return gagal(res, 500, 'Gagal memutus LHKP');
@@ -453,7 +486,7 @@ const lhkpController = {
       const periode = bacaPeriode(req.body);
       if (!periode) return gagal(res, 422, 'Periode tidak sah');
       const n = await jalankan(
-        `UPDATE "lhkp_perangkat" SET "diteruskan_at" = CURRENT_TIMESTAMP(0), "diteruskan_oleh" = ?, "updated_at" = CURRENT_TIMESTAMP(0) WHERE "tahun" = ? AND "bulan" = ? AND "status" = 'disetujui' AND "diteruskan_at" IS NULL AND "user_id" IN (SELECT "id" FROM "users" WHERE "desa_id" = ? AND "role" = 'perangkat_desa')`,
+        `UPDATE "lhkp_perangkat" SET "diteruskan_at" = CURRENT_TIMESTAMP(0), "diteruskan_oleh" = ?, "updated_at" = CURRENT_TIMESTAMP(0) WHERE "tahun" = ? AND "bulan" = ? AND EXISTS (SELECT 1 FROM "lhkp_perangkat_kegiatan" k WHERE k."lhkp_id" = "lhkp_perangkat"."id" AND k."status" = 'disetujui') AND "diteruskan_at" IS NULL AND "user_id" IN (SELECT "id" FROM "users" WHERE "desa_id" = ? AND "role" = 'perangkat_desa')`,
         [String(req.user.id), periode.tahun, periode.bulan, String(req.user.desa_id)],
       );
       if (!n) return gagal(res, 422, 'Belum ada LHKP disetujui yang belum dikirim ke DPMD');
@@ -466,3 +499,4 @@ const lhkpController = {
 };
 
 module.exports = lhkpController;
+module.exports.statusBulan = statusBulan; // diekspor untuk tes
