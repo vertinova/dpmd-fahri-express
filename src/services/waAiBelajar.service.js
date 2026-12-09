@@ -28,6 +28,10 @@ const MAKS_CONTOH = 4;
 // Data yang tidak boleh terbawa ke chat orang lain: angka panjang (HP, rekening, NIK, nominal), tautan, surel, rupiah.
 const RAHASIA = /\d{5,}|\d{2,}[\s.,-]\d{3,}|https?:\/\/|www\.|[^\s@]+@[^\s@]+\.\w|\brp\.?\s?\d/i;
 
+// Balasan yang menyebut orang dengan panggilan + nama ("ke Kang Ical"): nama itu terbawa ke chat lain
+// dan pernah membuat AI mengaku asisten orang itu. Nama berhuruf kecil lolos; aturan tetap persona menjaga sisanya.
+const SEBUT_NAMA = /\b(?i:kang|akang|teh|teteh|aa|mang|bi|neng|mas|mbak|mba|bang|kak|pak|bapak|bu|ibu|om|tante)\s+[A-Z][a-z]{2,}/;
+
 const KATA_UMUM = new Set(`yang dan di ke dari ini itu aja saja sih nih dong deh kok ya iya yah ga gak nggak enggak tidak
 bisa ada apa mau sudah udah belum juga atau untuk buat sama dengan lagi kalau kalo jadi tapi terus trus pak bu bapak ibu mas mbak
 teh kang om tante kak bang saya aku kamu kmu sya ane gue gua anda nya kan lah pun mah atuh weh tah`.split(/\s+/));
@@ -174,7 +178,7 @@ const cariContoh = async (pesan, kecualiJid = [], maks = MAKS_CONTOH) => {
 	for (const b of baris) {
 		const cocok = kataKunci(b.masuk).filter((k) => kata.includes(k)).length;
 		const kunci = b.balasan.toLowerCase();
-		if (cocok < minimal || sudah.has(kunci)) continue;
+		if (cocok < minimal || sudah.has(kunci) || SEBUT_NAMA.test(b.balasan)) continue;
 		sudah.add(kunci);
 		hasil.push({ masuk: b.masuk, balasan: b.balasan, cocok });
 	}

@@ -102,6 +102,16 @@ describe('cariContoh', () => {
 		expect(p).toEqual(['kapan | pencairan | dana | desa', b.hashChat('628111@c.us'), 'kapan | pencairan | dana | desa']);
 	});
 
+	test('balasan yang menyebut orang dengan panggilan + nama tidak dipakai sebagai contoh', async () => {
+		mockBaris = [
+			{ masuk: 'web forbasi kategori error', balasan: 'Nanti saya sampaikan ke Kang Ical ya' },
+			{ masuk: 'web forbasi kategori salah', balasan: 'Siap pak, nanti dicek' },
+			{ masuk: 'forbasi kategori atlet', balasan: 'Oke Bu Husna, sebentar' },
+		];
+		const hasil = await b.cariContoh('kategori web forbasi salah');
+		expect(hasil.map((h) => h.balasan)).toEqual(['Siap pak, nanti dicek']);
+	});
+
 	test('pesan tanpa kata kunci tidak menyentuh DB', async () => {
 		expect(await b.cariContoh('ok ya')).toEqual([]);
 		expect(mockSql).toHaveLength(0);
