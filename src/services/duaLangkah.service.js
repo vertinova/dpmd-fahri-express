@@ -27,6 +27,8 @@ const MAKS_PERCOBAAN = 5;
  *   off       tidak ada (jalur darurat)
  */
 const wajib2fa = (role) => {
+  const r = String(role || '').trim().toLowerCase();
+  if (r === 'sekda') return false; // keputusan user 9 Des 2026: akun Sekda tanpa 2FA
   const mode = process.env.WAJIB_2FA;
   if (mode === 'off') return false;
   if (mode === 'pegawai') return PERAN_INTERNAL_DPMD.includes(String(role || '').trim().toLowerCase());

@@ -12,7 +12,7 @@ const express = require('express');
 const router = express.Router();
 const controller = require('../controllers/astadesa.controller');
 const { auth, isDinasLihatAstaDesa } = require('../middlewares/auth');
-const { PERAN_INTERNAL_DPMD } = require('../config/peranDpmd');
+const { PERAN_PELIHAT_CORE } = require('../config/peranDpmd');
 const logger = require('../utils/logger');
 
 /**
@@ -24,7 +24,7 @@ const logger = require('../utils/logger');
 const izinkanAstaDesa = async (req, res, next) => {
   try {
     const role = String(req.user?.role || '').trim().toLowerCase();
-    if (PERAN_INTERNAL_DPMD.includes(role)) return next();
+    if (PERAN_PELIHAT_CORE.includes(role)) return next();
 
     if (req.method === 'GET' && (await isDinasLihatAstaDesa(req.user))) {
       req.astaDesaLihatSaja = true;

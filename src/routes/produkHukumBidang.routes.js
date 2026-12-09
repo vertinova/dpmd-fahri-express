@@ -21,6 +21,7 @@ const PERAN_DPMD = [
 	'kepala_dinas',
 	'bendahara',
 	'superadmin',
+	'sekda',
 ];
 
 router.use(auth);

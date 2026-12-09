@@ -68,6 +68,21 @@ const invalidateRoleCache = (userId) => {
 // Satu-satunya jalur yang boleh dibuka akun role perangkat_desa (semuanya berakhiran '/').
 const JALUR_PERANGKAT_DESA = ['/api/auth/', '/api/absensi-perangkat/', '/api/push-notification/'];
 
+// Jalur non-GET yang tetap boleh dipakai akun sekda (hanya baca / milik akun sendiri).
+// Gema /konfirmasi (mengubah data) sengaja TIDAK ada di sini.
+const JALUR_TULIS_SEKDA = [
+  '/api/gema/tanya', // juga mencakup /api/gema/tanya-alir
+  '/api/gema/suara',
+  '/api/gema/lupakan',
+  '/api/gema/nilai',
+  '/api/dpmd/kerjasama-desa/zip',
+  '/api/auth/renew',
+  '/api/auth/logout',
+  '/api/auth/change-default-password',
+  '/api/settings/change-password',
+  '/api/users/change-password'
+];
+
 // Express JWT Auth Middleware (Independent from Laravel)
 const auth = async (req, res, next) => {
   try {
@@ -136,6 +151,19 @@ const auth = async (req, res, next) => {
           success: false,
           code: 'DI_LUAR_WEWENANG',
           message: 'Akun perangkat desa hanya untuk presensi.'
+        });
+      }
+    }
+
+    // Sekda (Sekretaris Daerah) hanya MELIHAT. Banyak rute tulis hanya memasang `auth`,
+    // jadi tulis ditolak di sini kecuali jalur baca yang memakai POST.
+    if (decoded.role === 'sekda' && !['GET', 'HEAD', 'OPTIONS'].includes(req.method)) {
+      const jalur = String(req.originalUrl || '').split('?')[0];
+      if (!JALUR_TULIS_SEKDA.some((awalan) => jalur.startsWith(awalan))) {
+        return res.status(403).json({
+          success: false,
+          code: 'HANYA_LIHAT',
+          message: 'Akun Sekretaris Daerah hanya untuk melihat data.'
         });
       }
     }

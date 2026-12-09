@@ -14,10 +14,10 @@ const express = require('express');
 const router = express.Router();
 const controller = require('../controllers/gema.controller');
 const { auth, checkRole } = require('../middlewares/auth');
-const { PERAN_INTERNAL_DPMD } = require('../config/peranDpmd');
+const { PERAN_PELIHAT_CORE } = require('../config/peranDpmd');
 
 router.use(auth);
-router.use(checkRole(PERAN_INTERNAL_DPMD));
+router.use(checkRole(PERAN_PELIHAT_CORE));
 
 router.get('/kemampuan', controller.kemampuan);
 router.post('/tanya', controller.tanya);

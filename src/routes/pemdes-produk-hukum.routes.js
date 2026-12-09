@@ -2,10 +2,10 @@ const express = require('express');
 const router = express.Router();
 const controller = require('../controllers/pemdes-produk-hukum.controller');
 const { auth, checkRole } = require('../middlewares/auth');
-const { PERAN_INTERNAL_DPMD } = require('../config/peranDpmd');
+const { PERAN_PELIHAT_CORE } = require('../config/peranDpmd');
 
 router.use(auth);
-router.use(checkRole(PERAN_INTERNAL_DPMD));
+router.use(checkRole(PERAN_PELIHAT_CORE));
 
 // GET /api/pemdes/produk-hukum - List all produk hukum from all desas
 router.get('/', controller.getAllProdukHukum);

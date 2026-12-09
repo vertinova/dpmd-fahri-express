@@ -7,7 +7,7 @@ const { PERAN_INTERNAL_DPMD } = require('../config/peranDpmd');
 // Define roles yang bisa akses location data (hampir semua role authenticated):
 // seluruh pegawai DPMD, akun wilayah/dinas, dan pseudo-role bidang.
 const locationRoles = [
-	...PERAN_INTERNAL_DPMD,
+	...PERAN_INTERNAL_DPMD, 'sekda',
 	'desa', 'kecamatan', 'dinas',
 	'sarana_prasarana', 'kekayaan_keuangan', 'pemberdayaan_masyarakat', 'pemerintahan_desa',
 	// Dinas terkait (mis. DLH) memakai daftar wilayah untuk grafik partisipasi

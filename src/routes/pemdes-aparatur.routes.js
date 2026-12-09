@@ -5,10 +5,10 @@ const desaController = require('../controllers/aparatur-desa.controller');
 const prisma = require('../config/prisma');
 const { auth, checkRole } = require('../middlewares/auth');
 const { uploadAparaturDesa } = require('../middlewares/upload');
-const { PERAN_INTERNAL_DPMD } = require('../config/peranDpmd');
+const { PERAN_PELIHAT_CORE } = require('../config/peranDpmd');
 
 router.use(auth);
-router.use(checkRole(PERAN_INTERNAL_DPMD));
+router.use(checkRole(PERAN_PELIHAT_CORE));
 
 // GET /api/pemdes/aparatur-desa - List all aparatur desa from database
 router.get('/', controller.getAllAparaturDesa);

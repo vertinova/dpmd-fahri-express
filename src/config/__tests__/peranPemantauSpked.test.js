@@ -21,7 +21,7 @@ jest.mock('../prisma', () => ({
 }));
 
 const { checkRole } = require('../../middlewares/auth');
-const { PERAN_INTERNAL_DPMD, PERAN_PEMANTAU_SPKED } = require('../peranDpmd');
+const { PERAN_INTERNAL_DPMD, PERAN_PEMANTAU_SPKED, PERAN_PELIHAT_CORE } = require('../peranDpmd');
 
 /** Jalankan checkRole terhadap satu peran; true = diteruskan ke handler. */
 const lolos = (daftar, role) =>
@@ -62,5 +62,13 @@ describe('PERAN_INTERNAL_DPMD', () => {
 		// panjang, berarti tambahannya bocor ke daftar internal.
 		expect(PERAN_PEMANTAU_SPKED.length).toBeGreaterThan(PERAN_INTERNAL_DPMD.length);
 		expect(PERAN_INTERNAL_DPMD).not.toContain('tenaga_ahli');
+	});
+});
+
+describe('sekda', () => {
+	it('ada di PERAN_PELIHAT_CORE dan pemantau SPKED, tidak di PERAN_INTERNAL_DPMD', () => {
+		expect(PERAN_PELIHAT_CORE).toContain('sekda');
+		expect(PERAN_PEMANTAU_SPKED).toContain('sekda');
+		expect(PERAN_INTERNAL_DPMD).not.toContain('sekda');
 	});
 });

@@ -20,7 +20,7 @@ const IZIN_CCTV = ['lihat', 'peringatan', 'kamera', 'wajah', 'publik'];
 // Kamera Publik hanya siaran lalu lintas publik: terbuka untuk semua pegawai DPMD
 // tanpa perlu diberi satu per satu. Izin lain tetap lewat cctv_akses.
 const izinBawaan = (user) =>
-  PERAN_PEGAWAI_DPMD.includes(String(user.role || '').toLowerCase()) ? ['publik'] : [];
+  [...PERAN_PEGAWAI_DPMD, 'sekda'].includes(String(user.role || '').toLowerCase()) ? ['publik'] : [];
 
 // Cache pendek supaya tidak query per-request; pencabutan tetap cepat terasa
 // (dan langsung dibuang saat superadmin mengubah akses).

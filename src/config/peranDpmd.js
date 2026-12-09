@@ -32,15 +32,21 @@ const PERAN_INTERNAL_DPMD = [...PERAN_PEGAWAI_DPMD, 'superadmin'];
  * aparatur, profil desa) dan menambahkannya di sana berarti membuka seluruh
  * Core Dashboard untuk akun luar hanya karena ia butuh dua halaman.
  *
- * Dipakai HANYA di rute baca: /api/spked/ikhtisar dan /api/dpmd/kerjasama-desa.
+ * Sekda (pelihat saja) ikut di sini. Dipakai HANYA di rute baca: /api/spked/ikhtisar dan /api/dpmd/kerjasama-desa.
  * Data BUM Desa-nya datang dari /api/kepala-dinas/bumdes yang memang sudah
  * `auth` saja. Tidak ada rute tulis yang memakai daftar ini, dan itu bukan
  * kebetulan yang menunggu dilengkapi.
  */
-const PERAN_PEMANTAU_SPKED = [...PERAN_INTERNAL_DPMD, 'tenaga_ahli'];
+const PERAN_PEMANTAU_SPKED = [...PERAN_INTERNAL_DPMD, 'tenaga_ahli', 'sekda'];
+
+// Sekda = pimpinan daerah, hanya MEMBACA Core Dashboard. Sengaja daftar terpisah
+// (PERAN_INTERNAL_DPMD juga dipakai duaLangkah, waAiAkun, bidangAkunDesa);
+// penulisan untuk sekda diblok global di middlewares/auth.js.
+const PERAN_PELIHAT_CORE = [...PERAN_INTERNAL_DPMD, 'sekda'];
 
 module.exports = {
 	PERAN_PEGAWAI_DPMD,
 	PERAN_INTERNAL_DPMD,
 	PERAN_PEMANTAU_SPKED,
+	PERAN_PELIHAT_CORE,
 };

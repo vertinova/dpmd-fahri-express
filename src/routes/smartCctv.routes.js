@@ -78,6 +78,8 @@ router.post(
 // ───────────── Kelompok 2: kamera (staf DPMD) ─────────────
 
 const staf = checkRole(...STAFF_ROLES);
+// Sekda hanya boleh membaca izin dirinya (Kamera Publik); rute kamera lain tetap khusus staf.
+const stafAtauSekda = checkRole(...STAFF_ROLES, 'sekda');
 
 router.get('/kamera', auth, staf, butuhCctv('lihat', 'peringatan', 'kamera'), (req, res) => ctrl.daftarKamera(req, res));
 router.post('/kamera', auth, staf, butuhCctv('kamera'), (req, res) => ctrl.buatKamera(req, res));
@@ -108,7 +110,7 @@ router.get('/playback/availability', auth, staf, butuhCctv('lihat'), (req, res) 
 // /akses/saya & /akses/riwayat didepankan sebelum /akses/:userId.
 
 const superadmin = checkRole('superadmin');
-router.get('/akses/saya', auth, staf, akses.saya);
+router.get('/akses/saya', auth, stafAtauSekda, akses.saya);
 router.get('/akses/riwayat', auth, superadmin, akses.riwayat);
 router.get('/akses', auth, superadmin, akses.daftar);
 router.put('/akses', auth, superadmin, akses.aturMassal);
