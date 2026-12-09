@@ -3125,7 +3125,9 @@ const absensiController = {
       const userId = BigInt(req.user.id);
 
       const validTypes = ['masuk', 'pulang', 'wfh', 'dinas_luar', 'wfa', 'izin', 'sakit', 'cuti'];
-      if (!validTypes.includes(type)) {
+      // Varian per hari untuk Masuk/Pulang (masuk_senin ... pulang_minggu); frontend memilih sesuai hari WIB.
+      const tipeHarian = /^(masuk|pulang)_(senin|selasa|rabu|kamis|jumat|sabtu|minggu)$/.test(type);
+      if (!validTypes.includes(type) && !tipeHarian) {
         return res.status(400).json({ success: false, message: 'Tipe tidak valid' });
       }
       const tipeDb = awalanPesan(req) + type;
