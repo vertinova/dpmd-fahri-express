@@ -6,10 +6,11 @@ const express = require('express');
 const router = express.Router();
 const c = require('../controllers/sipdRka.controller');
 const { auth, checkRole } = require('../middlewares/auth');
-const { PERAN_PELIHAT_CORE } = require('../config/peranDpmd');
+const { PERAN_INTERNAL_DPMD } = require('../config/peranDpmd');
 
 router.use(auth);
-router.use(checkRole(...PERAN_PELIHAT_CORE));
+// Sekda sengaja tidak ikut (RKA SIPD disembunyikan & diblok untuk sekda).
+router.use(checkRole(...PERAN_INTERNAL_DPMD));
 
 router.get('/ringkasan', c.ringkasan);
 router.get('/rka/:idSubBl', c.rincian);

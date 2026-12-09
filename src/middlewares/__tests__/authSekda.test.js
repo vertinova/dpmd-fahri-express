@@ -44,10 +44,25 @@ describe('auth — akun sekda', () => {
   });
 
   it('POST ke rute tulis ditolak HANYA_LIHAT', async () => {
-    const { lanjut, res } = await jalankan({ role: 'sekda' }, 'POST', '/api/perjadin/kegiatan');
+    const { lanjut, res } = await jalankan({ role: 'sekda' }, 'POST', '/api/kelembagaan/rt');
     expect(lanjut).toBe(false);
     expect(res.statusCode).toBe(403);
     expect(res.body.code).toBe('HANYA_LIHAT');
+  });
+
+  it.each(['/api/perjadin/dashboard', '/api/perjadin', '/api/sipd/ringkasan?tahun=2026'])('GET %s ditolak untuk sekda', async (url) => {
+    const { lanjut, res } = await jalankan({ role: 'sekda' }, 'GET', url);
+    expect(lanjut).toBe(false);
+    expect(res.statusCode).toBe(403);
+    expect(res.body.code).toBe('DI_LUAR_WEWENANG');
+  });
+
+  it('GET jalur berawalan mirip tetap lolos (/api/perjadinx)', async () => {
+    expect((await jalankan({ role: 'sekda' }, 'GET', '/api/perjadinx')).lanjut).toBe(true);
+  });
+
+  it('pegawai ber-mfa tetap bisa GET perjadin', async () => {
+    expect((await jalankan({ role: 'pegawai', mfa: true }, 'GET', '/api/perjadin/dashboard')).lanjut).toBe(true);
   });
 
   it('POST Gema tanya lolos', async () => {

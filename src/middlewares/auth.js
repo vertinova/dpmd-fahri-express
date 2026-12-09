@@ -83,6 +83,9 @@ const JALUR_TULIS_SEKDA = [
   '/api/users/change-password'
 ];
 
+// Fitur yang sama sekali tertutup bagi sekda, termasuk GET (keputusan user 9 Des 2026).
+const JALUR_TERTUTUP_SEKDA = ['/api/perjadin', '/api/sipd'];
+
 // Express JWT Auth Middleware (Independent from Laravel)
 const auth = async (req, res, next) => {
   try {
@@ -157,6 +160,16 @@ const auth = async (req, res, next) => {
 
     // Sekda (Sekretaris Daerah) hanya MELIHAT. Banyak rute tulis hanya memasang `auth`,
     // jadi tulis ditolak di sini kecuali jalur baca yang memakai POST.
+    if (decoded.role === 'sekda') {
+      const jalur = String(req.originalUrl || '').split('?')[0];
+      if (JALUR_TERTUTUP_SEKDA.some((awalan) => jalur === awalan || jalur.startsWith(`${awalan}/`))) {
+        return res.status(403).json({
+          success: false,
+          code: 'DI_LUAR_WEWENANG',
+          message: 'Fitur ini tidak tersedia untuk akun Sekretaris Daerah.'
+        });
+      }
+    }
     if (decoded.role === 'sekda' && !['GET', 'HEAD', 'OPTIONS'].includes(req.method)) {
       const jalur = String(req.originalUrl || '').split('?')[0];
       if (!JALUR_TULIS_SEKDA.some((awalan) => jalur.startsWith(awalan))) {
