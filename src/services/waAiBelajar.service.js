@@ -30,7 +30,8 @@ const RAHASIA = /\d{5,}|\d{2,}[\s.,-]\d{3,}|https?:\/\/|www\.|[^\s@]+@[^\s@]+\.\
 
 // Balasan yang menyebut orang dengan panggilan + nama ("ke Kang Ical"): nama itu terbawa ke chat lain
 // dan pernah membuat AI mengaku asisten orang itu. Nama berhuruf kecil lolos; aturan tetap persona menjaga sisanya.
-const SEBUT_NAMA = /\b(?i:kang|akang|teh|teteh|aa|mang|bi|neng|mas|mbak|mba|bang|kak|pak|bapak|bu|ibu|om|tante)\s+[A-Z][a-z]{2,}/;
+// Tanpa modifier (?i:) — node produksi lebih lama dari v24 dan menolaknya.
+const SEBUT_NAMA = /\b(?:[Kk]ang|[Aa]kang|[Tt]eh|[Tt]eteh|[Aa]a|[Mm]ang|[Bb]i|[Nn]eng|[Mm]as|[Mm]bak|[Mm]ba|[Bb]ang|[Kk]ak|[Pp]ak|[Bb]apak|[Bb]u|[Ii]bu|[Oo]m|[Tt]ante)\s+[A-Z][a-z]{2,}/;
 
 const KATA_UMUM = new Set(`yang dan di ke dari ini itu aja saja sih nih dong deh kok ya iya yah ga gak nggak enggak tidak
 bisa ada apa mau sudah udah belum juga atau untuk buat sama dengan lagi kalau kalo jadi tapi terus trus pak bu bapak ibu mas mbak
