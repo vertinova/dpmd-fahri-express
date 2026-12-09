@@ -1,4 +1,4 @@
-const { halanganVerifikasiNik } = require('../nikAnomali');
+const { halanganVerifikasiNik, halanganVerifikasiPengurus } = require('../nikAnomali');
 
 // NIK laki-laki lahir 15-08-1990: 320101 150890 0001
 const NIK_OK = '3201011508900001';
@@ -25,5 +25,18 @@ describe('halanganVerifikasiNik', () => {
     expect(h?.nik_error.sebab).toBe('tgl_lahir');
     expect(h.perlu_konfirmasi).toBe(true);
     expect(halanganVerifikasiNik(NIK_OK, '1991-02-03', true)).toBeNull();
+  });
+});
+
+describe('halanganVerifikasiPengurus', () => {
+  test('tanpa SK pengangkatan: diblokir walau NIK benar', () => {
+    const h = halanganVerifikasiPengurus({ nik: NIK_OK, tanggal_lahir: '1990-08-15', produk_hukum_id: null }, true);
+    expect(h?.perlu_konfirmasi).toBe(false);
+    expect(h.message).toMatch(/SK pengangkatan/);
+  });
+
+  test('dengan SK: aturan NIK yang berlaku', () => {
+    expect(halanganVerifikasiPengurus({ nik: NIK_OK, tanggal_lahir: '1990-08-15', produk_hukum_id: 'sk-1' })).toBeNull();
+    expect(halanganVerifikasiPengurus({ nik: '320101150890', tanggal_lahir: '1990-08-15', produk_hukum_id: 'sk-1' })?.nik_error.sebab).toBe('digit_kurang');
   });
 });

@@ -6,7 +6,8 @@
 
 const { prisma, ACTIVITY_TYPES, ENTITY_TYPES, logKelembagaanActivity, validateDesaAccess, toUpper, validateKecamatanScope, ADMIN_LINTAS_DESA_ROLES } = require('./base.controller');
 const { v4: uuidv4 } = require('uuid');
-const { nikErrorInfo, halanganVerifikasiNik } = require('../../utils/nikAnomali');
+const { nikErrorInfo, halanganVerifikasiPengurus } = require('../../utils/nikAnomali');
+const { getPemutus, catatanTolakPengurus, tolakLembagaTanpaSk, logTolakPengurus } = require('../../services/penolakanOtomatis.service');
 
 /**
  * Batas tahun yang masuk akal untuk tanggal lahir maupun masa jabatan.
@@ -955,7 +956,7 @@ class PengurusController {
       if (isKecamatan && !(await validateKecamatanScope(req, res, existing.desa_id))) return;
 
       if (status_verifikasi === 'verified') {
-        const halangan = halanganVerifikasiNik(existing.nik, existing.tanggal_lahir, req.body.konfirmasi_tgl_lahir === true);
+        const halangan = halanganVerifikasiPengurus(existing, req.body.konfirmasi_tgl_lahir === true);
         if (halangan) return res.status(422).json({ success: false, ...halangan });
       }
 
@@ -1090,12 +1091,21 @@ class PengurusController {
 
     const DATA_SHEETS = ['01_RTRW', '02_POSYANDU', '03_LPM', '04_KARANG_TARUNA', '05_PKK', '06_LINMAS', '07_LEMBAGA_LAINNYA'];
 
+    // Penolakan otomatis (NIK bermasalah, lembaga tanpa SK) dicatat atas nama Nobunaga.
+    let pemutus;
+    try {
+      pemutus = await getPemutus();
+    } catch (err) {
+      return res.status(500).json({ success: false, message: err.message });
+    }
+
     const allResults = [];
 
     for (const file of files) {
+      const ctx = { pemutus, pengurusDitolak: 0 };
       const fileResult = {
         filename: file.originalname,
-        stats: { inserted: 0, updated: 0, skip_manual: 0, skip_invalid: 0, errors: 0, desa_missing: 0 },
+        stats: { inserted: 0, updated: 0, skip_manual: 0, skip_invalid: 0, errors: 0, desa_missing: 0, pengurus_ditolak: 0, lembaga_ditolak: 0 },
         per_sheet: {},
         errors: [],
       };
@@ -1111,7 +1121,7 @@ class PengurusController {
 
         for (const row of rows) {
           try {
-            const outcome = await processImportRow(prisma, row, desaCache, lembagaCache, uuidv4);
+            const outcome = await processImportRow(prisma, row, desaCache, lembagaCache, uuidv4, ctx);
             if (outcome === 'desa_missing') {
               fileResult.stats.desa_missing++;
               fileResult.stats.skip_invalid++;
@@ -1140,6 +1150,13 @@ class PengurusController {
             fileResult.per_sheet[row.sheet].skip++;
           }
         }
+
+        // Lembaga yang tersentuh import (baru maupun lama) ditolak bila belum punya SK.
+        // Kunci cache diawali nama tabelnya: 'rws:…', 'rts:…', 'posyandus:…', dst.
+        for (const [key, lembaga] of lembagaCache) {
+          if (await tolakLembagaTanpaSk(key.split(':')[0], lembaga.id, pemutus)) fileResult.stats.lembaga_ditolak++;
+        }
+        fileResult.stats.pengurus_ditolak = ctx.pengurusDitolak;
       } catch (parseErr) {
         fileResult.stats.errors++;
         fileResult.errors.push({ sheet: '-', row: 0, desa: '-', nama: '-', reason: `Gagal membaca file: ${parseErr.message}` });
@@ -1497,7 +1514,7 @@ async function resolveRwOrRt(prisma, row, desa, cache, uuidFn) {
   return { id: rt.id, pengurusableType: 'rts' };
 }
 
-async function processImportRow(prisma, row, desaCache, lembagaCache, uuidv4) {
+async function processImportRow(prisma, row, desaCache, lembagaCache, uuidv4, ctx) {
   const desa = await resolveDesa(prisma, row.kode_desa, desaCache);
   if (!desa) return 'desa_missing';
 
@@ -1514,13 +1531,13 @@ async function processImportRow(prisma, row, desaCache, lembagaCache, uuidv4) {
   if (nik) {
     existing = await prisma.pengurus.findFirst({
       where: { pengurusable_type: lembaga.pengurusableType, pengurusable_id: lembaga.id, nik },
-      select: { id: true, imported: true },
+      select: { id: true, imported: true, status_verifikasi: true, produk_hukum_id: true },
     });
   }
   if (!existing) {
     existing = await prisma.pengurus.findFirst({
       where: { pengurusable_type: lembaga.pengurusableType, pengurusable_id: lembaga.id, nama_lengkap: namaLengkap, jabatan },
-      select: { id: true, imported: true },
+      select: { id: true, imported: true, status_verifikasi: true, produk_hukum_id: true },
     });
   }
 
@@ -1547,21 +1564,39 @@ async function processImportRow(prisma, row, desaCache, lembagaCache, uuidv4) {
     tanggal_mulai_jabatan: parseDateImport(row.tanggal_mulai_jabatan),
     tanggal_akhir_jabatan: parseDateImport(row.tanggal_akhir_jabatan),
     status_jabatan: lowerEnum(row.status_jabatan, ['aktif', 'selesai']) || 'aktif',
-    status_verifikasi: lowerEnum(row.status_verifikasi_pengurus, ['verified', 'unverified']) || 'unverified',
-    produk_hukum_id: textVal(row.produk_hukum_id_pengurus) || null,
   };
+  // SK hanya ditimpa bila Excel mengisinya: import ulang tidak menghapus SK
+  // yang sudah ditautkan desa.
+  const skExcel = textVal(row.produk_hukum_id_pengurus);
+  if (skExcel) data.produk_hukum_id = skExcel;
+  else if (!existing) data.produk_hukum_id = null;
+
+  // Status verifikasi tidak diambil dari Excel: import tidak pernah memverifikasi,
+  // dan import ulang mempertahankan status yang sudah ada. Pengurus aktif yang
+  // belum menautkan SK pengangkatan atau NIK-nya bermasalah langsung ditolak
+  // atas nama Nobunaga.
+  const catatan = data.status_jabatan === 'aktif'
+    ? catatanTolakPengurus({ nik, tanggal_lahir: data.tanggal_lahir, produk_hukum_id: skExcel || existing?.produk_hukum_id })
+    : null;
+  const tolak = catatan && (!existing || existing.status_verifikasi !== 'ditolak')
+    ? { status_verifikasi: 'ditolak', catatan_verifikasi: catatan, verifikator_nama: ctx.pemutus.name, verified_at: new Date() }
+    : null;
   // Pengurus tidak aktif kembali "belum verifikasi" (lihat dashboard pengurus).
   if (data.status_jabatan !== 'aktif') data.status_verifikasi = 'unverified';
+  else if (tolak) Object.assign(data, tolak);
+  else if (!existing) data.status_verifikasi = 'unverified';
 
-  if (!existing) {
-    await prisma.pengurus.create({ data: { id: uuidv4(), ...data, imported: true } });
-    return 'inserted';
+  if (existing && !existing.imported) return 'skip_manual';
+
+  const saved = existing
+    ? await prisma.pengurus.update({ where: { id: existing.id }, data })
+    : await prisma.pengurus.create({ data: { id: uuidv4(), ...data, imported: true } });
+
+  if (tolak) {
+    await logTolakPengurus(saved, existing ? existing.status_verifikasi : 'unverified', tolak.catatan_verifikasi, ctx.pemutus);
+    ctx.pengurusDitolak++;
   }
-
-  if (!existing.imported) return 'skip_manual';
-
-  await prisma.pengurus.update({ where: { id: existing.id }, data });
-  return 'updated';
+  return existing ? 'updated' : 'inserted';
 }
 
 module.exports = new PengurusController();

@@ -6,7 +6,7 @@
 
 const prisma = require('../config/prisma');
 const logger = require('../utils/logger');
-const { halanganVerifikasiNik } = require('../utils/nikAnomali');
+const { halanganVerifikasiPengurus } = require('../utils/nikAnomali');
 
 const TYPE_LABEL_MAP = {
   rws: 'RW',
@@ -234,7 +234,7 @@ class KecamatanKelembagaanController {
       }
 
       if (status_verifikasi === 'verified') {
-        const halangan = halanganVerifikasiNik(existing.nik, existing.tanggal_lahir, req.body.konfirmasi_tgl_lahir === true);
+        const halangan = halanganVerifikasiPengurus(existing, req.body.konfirmasi_tgl_lahir === true);
         if (halangan) return res.status(422).json({ success: false, ...halangan });
       }
 
@@ -297,16 +297,16 @@ class KecamatanKelembagaanController {
       });
       const desaIds = desas.map(d => d.id);
 
-      // Verifikasi massal melewati pengurus yang NIK-nya terhalang (lihat halanganVerifikasiNik)
+      // Verifikasi massal melewati pengurus tanpa SK atau dengan NIK terhalang (lihat halanganVerifikasiPengurus)
       let targetIds = ids.map(String);
       const dilewati = [];
       if (status_verifikasi === 'verified') {
         const calon = await prisma.pengurus.findMany({
           where: { id: { in: targetIds }, desa_id: { in: desaIds } },
-          select: { id: true, nama_lengkap: true, nik: true, tanggal_lahir: true },
+          select: { id: true, nama_lengkap: true, nik: true, tanggal_lahir: true, produk_hukum_id: true },
         });
         for (const p of calon) {
-          const halangan = halanganVerifikasiNik(p.nik, p.tanggal_lahir, req.body.konfirmasi_tgl_lahir === true);
+          const halangan = halanganVerifikasiPengurus(p, req.body.konfirmasi_tgl_lahir === true);
           if (halangan) dilewati.push({ id: p.id, nama_lengkap: p.nama_lengkap, ...halangan });
         }
         const skip = new Set(dilewati.map((d) => d.id));

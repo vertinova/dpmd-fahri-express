@@ -84,4 +84,15 @@ function halanganVerifikasiNik(rawNik, tglLahir, konfirmasiTglLahir = false) {
   return null;
 }
 
-module.exports = { nikErrorSebab, nikErrorInfo, halanganVerifikasiNik, NIK_BLOK_VERIFIKASI, NIK_ERROR_LABEL, NIK_ERROR_TGL };
+/**
+ * Halangan verifikasi pengurus: SK pengangkatan wajib ditautkan, lalu aturan NIK.
+ * p: { nik, tanggal_lahir, produk_hukum_id }.
+ */
+function halanganVerifikasiPengurus(p, konfirmasiTglLahir = false) {
+  if (!p.produk_hukum_id) {
+    return { nik_error: null, perlu_konfirmasi: false, message: 'Pengurus tidak dapat diverifikasi: SK pengangkatan (produk hukum) belum ditautkan.' };
+  }
+  return halanganVerifikasiNik(p.nik, p.tanggal_lahir, konfirmasiTglLahir);
+}
+
+module.exports = { nikErrorSebab, nikErrorInfo, halanganVerifikasiNik, halanganVerifikasiPengurus, NIK_BLOK_VERIFIKASI, NIK_ERROR_LABEL, NIK_ERROR_TGL };
