@@ -28,6 +28,11 @@ router.get('/riwayat-terbaru', controller.getRiwayatTerbaru);
 // GET /api/pemdes/aparatur-desa/notifikasi - Usia lanjut & menunggu verifikasi
 router.get('/notifikasi', controller.getNotifikasi);
 
+// GET /api/pemdes/aparatur-desa/capaian - Capaian verifikasi per desa & per jenis
+router.get('/capaian', controller.getCapaian);
+router.get('/capaian/tren', controller.getCapaianTren);
+router.get('/capaian/aktivitas', controller.getCapaianAktivitas);
+
 // GET /api/pemdes/aparatur-desa/:id - Get single aparatur desa detail
 router.get('/:id', controller.getAparaturDesaById);
 

@@ -15,6 +15,7 @@ const {
 } = require('../utils/aparaturNipd');
 const { periksaKolomSpam } = require('../utils/teksSpam');
 const { identitasKurang } = require('../utils/aparaturIdentitas');
+const { tanggalWib, epochDetik } = require('../config/dialek');
 
 // Tabel aparatur_desa tidak punya kolom pembeda perangkat desa vs BPD —
 // satu-satunya penanda ada di teks jabatan. Aturannya ditulis sekali di sini
@@ -40,6 +41,14 @@ const filterJenis = (jenis) => {
 	if (jenis === 'perangkat') return { AND: [...KATA_BPD, ...KATA_STAF].map(tanpa) };
 	return null;
 };
+
+// Padanan SQL jenisAparatur untuk tabel beralias `a`. `jenis` sudah divalidasi ke JENIS_APARATUR.
+const SQL_BPD = `(a.jabatan ILIKE '%bpd%' OR a.jabatan ILIKE '%badan permusyawaratan%')`;
+const SQL_STAF = `(a.jabatan ILIKE '%staf%' AND NOT ${SQL_BPD})`;
+const SQL_JENIS = `CASE WHEN ${SQL_BPD} THEN 'bpd' WHEN a.jabatan ILIKE '%staf%' THEN 'staf' ELSE 'perangkat' END`;
+const saringJenisSql = (jenis) =>
+	jenis === 'bpd' ? ` AND ${SQL_BPD}` : jenis === 'staf' ? ` AND ${SQL_STAF}` : jenis === 'perangkat' ? ` AND NOT ${SQL_BPD} AND a.jabatan NOT ILIKE '%staf%'` : '';
+const jenisDari = (q) => (JENIS_APARATUR.includes(q) ? q : null);
 
 /**
  * Penyaring daftar aparatur — dipakai mode tabel maupun mode per wilayah,
@@ -1302,7 +1311,211 @@ const getStats = async (req, res) => {
 	}
 };
 
+const kosongJenis = () => ({ total: 0, terverifikasi: 0, ditolak: 0, belum: 0 });
+
+/**
+ * Capaian verifikasi per desa dan per jenis (populasi: aparatur Aktif).
+ * GET /api/pemdes/aparatur-desa/capaian?jenis=
+ */
+const getCapaian = async (req, res) => {
+	try {
+		const jenis = jenisDari(req.query.jenis);
+		const [baris, desas] = await Promise.all([
+			prisma.$queryRawUnsafe(
+				`SELECT a.desa_id, ${SQL_JENIS} AS jenis, COUNT(*) AS total,
+				   SUM(CASE WHEN a.status_verifikasi = 'terverifikasi' THEN 1 ELSE 0 END) AS terverifikasi,
+				   SUM(CASE WHEN a.status_verifikasi = 'ditolak' THEN 1 ELSE 0 END) AS ditolak
+				 FROM aparatur_desa a WHERE a.status = 'Aktif' GROUP BY a.desa_id, 2`
+			),
+			prisma.desas.findMany({
+				select: { id: true, nama: true, status_pemerintahan: true, kecamatan_id: true, kecamatans: { select: { id: true, nama: true } } },
+				orderBy: [{ kecamatan_id: 'asc' }, { nama: 'asc' }],
+			}),
+		]);
+
+		const perJenis = Object.fromEntries(JENIS_APARATUR.map((j) => [j, kosongJenis()]));
+		const petaDesa = new Map();
+		for (const r of baris) {
+			const total = Number(r.total);
+			const terverifikasi = Number(r.terverifikasi || 0);
+			const ditolak = Number(r.ditolak || 0);
+			const tambah = (t) => {
+				t.total += total;
+				t.terverifikasi += terverifikasi;
+				t.ditolak += ditolak;
+				t.belum += total - terverifikasi - ditolak;
+			};
+			tambah(perJenis[r.jenis]);
+			const kunci = String(r.desa_id);
+			if (!petaDesa.has(kunci)) petaDesa.set(kunci, Object.fromEntries(JENIS_APARATUR.map((j) => [j, kosongJenis()])));
+			tambah(petaDesa.get(kunci)[r.jenis]);
+		}
+
+		const desa = [];
+		for (const d of desas) {
+			const pj = petaDesa.get(String(d.id));
+			// Kelurahan tanpa aparatur aktif dibuang; desa tetap tampil walau kosong.
+			if (d.status_pemerintahan !== 'desa' && !pj) continue;
+			const per_jenis = pj || Object.fromEntries(JENIS_APARATUR.map((j) => [j, kosongJenis()]));
+			const atas = kosongJenis();
+			for (const j of jenis ? [jenis] : JENIS_APARATUR) {
+				for (const k of Object.keys(atas)) atas[k] += per_jenis[j][k];
+			}
+			desa.push({
+				id: String(d.id),
+				nama: d.nama,
+				kecamatan_id: d.kecamatan_id != null ? String(d.kecamatan_id) : null,
+				kecamatan: d.kecamatans?.nama || null,
+				status_pemerintahan: d.status_pemerintahan,
+				...atas,
+				per_jenis,
+			});
+		}
+
+		res.json({ success: true, data: { jenis, per_jenis: perJenis, desa } });
+	} catch (error) {
+		console.error('Error fetching capaian aparatur:', error);
+		res.status(500).json({ success: false, message: 'Gagal mengambil capaian verifikasi aparatur', error: error.message });
+	}
+};
+
+/**
+ * Tren keputusan verifikasi harian (tanggal WIB).
+ * GET /api/pemdes/aparatur-desa/capaian/tren?jenis=&hari=30
+ */
+const getCapaianTren = async (req, res) => {
+	try {
+		const jenis = jenisDari(req.query.jenis);
+		const hari = Math.min(Math.max(parseInt(req.query.hari, 10) || 30, 1), 365);
+
+		const today = new Date(Date.now() + 7 * 3600 * 1000);
+		const tanggal = [];
+		for (let i = hari - 1; i >= 0; i--) {
+			tanggal.push(new Date(today.getTime() - i * 86400000).toISOString().slice(0, 10));
+		}
+
+		const tgl = tanggalWib('a.dpmd_verified_at');
+		const rows = await prisma.$queryRawUnsafe(
+			`SELECT ${tgl} AS tanggal, a.status_verifikasi AS status, COUNT(*) AS jumlah
+			 FROM aparatur_desa a
+			 WHERE a.status = 'Aktif' AND a.status_verifikasi IN ('terverifikasi', 'ditolak')
+			   AND a.dpmd_verified_at IS NOT NULL AND ${tgl} >= ?${saringJenisSql(jenis)}
+			 GROUP BY 1, 2`,
+			tanggal[0]
+		);
+
+		const peta = { terverifikasi: new Map(), ditolak: new Map() };
+		for (const r of rows) {
+			const t = r.tanggal instanceof Date ? r.tanggal.toISOString().slice(0, 10) : String(r.tanggal).slice(0, 10);
+			peta[r.status]?.set(t, Number(r.jumlah));
+		}
+
+		res.json({
+			success: true,
+			data: {
+				tanggal,
+				terverifikasi: tanggal.map((t) => peta.terverifikasi.get(t) || 0),
+				ditolak: tanggal.map((t) => peta.ditolak.get(t) || 0),
+			},
+		});
+	} catch (error) {
+		console.error('Error fetching tren capaian aparatur:', error);
+		res.status(500).json({ success: false, message: 'Gagal mengambil tren verifikasi aparatur', error: error.message });
+	}
+};
+
+/**
+ * Aktivitas verifikator: rekap per orang + riwayat keputusan terbaru.
+ * GET /api/pemdes/aparatur-desa/capaian/aktivitas?jenis=&hari=30&oleh_id=&page=1&limit=20
+ * hari=0 berarti seluruh waktu.
+ */
+const getCapaianAktivitas = async (req, res) => {
+	try {
+		const jenis = jenisDari(req.query.jenis);
+		const hari = Math.min(Math.max(parseInt(req.query.hari, 10) || 0, 0), 365);
+		const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 20, 1), 100);
+		const page = Math.max(parseInt(req.query.page, 10) || 1, 1);
+		const olehId = req.query.oleh_id && /^\d+$/.test(req.query.oleh_id) ? req.query.oleh_id : null;
+
+		// Awal hari WIB, (hari - 1) hari yang lalu, dalam detik epoch
+		const DAY = 86400;
+		const sejak = hari > 0
+			? (Math.floor((Date.now() / 1000 + 7 * 3600) / DAY) - (hari - 1)) * DAY - 7 * 3600
+			: 0;
+
+		const dasar = `FROM aparatur_desa_logs l LEFT JOIN aparatur_desa a ON a.id = l.aparatur_id
+			WHERE l.aksi IN ('terverifikasi', 'ditolak', 'verifikasi_dibatalkan')
+			  AND ${epochDetik('l.created_at')} >= ?${saringJenisSql(jenis)}`;
+		const whereRiwayat = `${dasar}${olehId ? ' AND l.oleh_id = ?' : ''}`;
+		const paramRiwayat = olehId ? [sejak, BigInt(olehId)] : [sejak]; // olehId sudah dipastikan digit
+
+		const [rekap, logs, jumlah] = await Promise.all([
+			prisma.$queryRawUnsafe(
+				`SELECT l.oleh_id, MAX(l.oleh_nama) AS nama, MAX(l.oleh_peran) AS peran,
+				   COUNT(*) AS total,
+				   SUM(CASE WHEN l.aksi = 'terverifikasi' THEN 1 ELSE 0 END) AS terverifikasi,
+				   SUM(CASE WHEN l.aksi = 'ditolak' THEN 1 ELSE 0 END) AS ditolak,
+				   SUM(CASE WHEN l.aksi = 'verifikasi_dibatalkan' THEN 1 ELSE 0 END) AS dibatalkan,
+				   COUNT(DISTINCT ${tanggalWib('l.created_at')}) AS hari_aktif,
+				   MAX(${epochDetik('l.created_at')}) AS terakhir
+				 ${dasar}
+				 GROUP BY l.oleh_id
+				 ORDER BY total DESC`,
+				sejak
+			),
+			prisma.$queryRawUnsafe(
+				`SELECT l.id, l.oleh_id, l.oleh_nama, l.aksi, l.keterangan, ${epochDetik('l.created_at')} AS waktu,
+				   l.aparatur_id, a.nama_lengkap, a.jabatan, d.id AS desa_id, d.nama AS desa, k.nama AS kecamatan
+				 ${whereRiwayat.replace('WHERE', 'LEFT JOIN desas d ON d.id = a.desa_id LEFT JOIN kecamatans k ON k.id = d.kecamatan_id WHERE')}
+				 ORDER BY l.created_at DESC, l.id DESC
+				 LIMIT ? OFFSET ?`,
+				...paramRiwayat, limit, (page - 1) * limit
+			),
+			prisma.$queryRawUnsafe(`SELECT COUNT(*) AS n ${whereRiwayat}`, ...paramRiwayat),
+		]);
+
+		res.json({
+			success: true,
+			data: {
+				hari,
+				verifikator: rekap.map((r) => ({
+					oleh_id: r.oleh_id != null ? String(r.oleh_id) : null,
+					nama: r.nama,
+					peran: r.peran,
+					total: Number(r.total),
+					terverifikasi: Number(r.terverifikasi || 0),
+					ditolak: Number(r.ditolak || 0),
+					dibatalkan: Number(r.dibatalkan || 0),
+					hari_aktif: Number(r.hari_aktif),
+					terakhir: r.terakhir ? Number(r.terakhir) * 1000 : null,
+				})),
+				riwayat: logs.map((l) => ({
+					id: String(l.id),
+					oleh_id: l.oleh_id != null ? String(l.oleh_id) : null,
+					oleh_nama: l.oleh_nama,
+					aksi: l.aksi,
+					keterangan: l.keterangan,
+					waktu: Number(l.waktu) * 1000,
+					aparatur_id: l.aparatur_id,
+					nama_lengkap: l.nama_lengkap,
+					jabatan: l.jabatan,
+					desa_id: l.desa_id ? String(l.desa_id) : null,
+					desa: l.desa,
+					kecamatan: l.kecamatan,
+				})),
+				pagination: { page, limit, total: Number(jumlah[0]?.n || 0) },
+			},
+		});
+	} catch (error) {
+		console.error('Error fetching aktivitas capaian aparatur:', error);
+		res.status(500).json({ success: false, message: 'Gagal mengambil aktivitas verifikator aparatur', error: error.message });
+	}
+};
+
 module.exports = {
+	getCapaian,
+	getCapaianTren,
+	getCapaianAktivitas,
 	getAllAparaturDesa,
 	getAparaturDesaById,
 	getStats,
