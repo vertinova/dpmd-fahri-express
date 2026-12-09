@@ -220,6 +220,13 @@ const getAllActivityLogs = async (req, res) => {
  * Get activity logs milik satu pengurus (untuk detail page pengurus)
  * Endpoint: GET /api/kelembagaan/activity-logs/pengurus/:id
  */
+// Log lama (dan yang ditulis base.controller sebelum perbaikan) menyimpan
+// jsonb ganda-encode: string berisi JSON. Kembalikan sebagai objek.
+const bacaJson = (v) => {
+  if (typeof v !== 'string') return v;
+  try { return JSON.parse(v); } catch { return v; }
+};
+
 const getPengurusActivityLogs = async (req, res) => {
   try {
     const where = { entity_type: 'pengurus', entity_id: String(req.params.id) };
@@ -243,7 +250,10 @@ const getPengurusActivityLogs = async (req, res) => {
       },
     });
 
-    return res.status(200).json({ success: true, data: logs });
+    return res.status(200).json({
+      success: true,
+      data: logs.map((l) => ({ ...l, old_value: bacaJson(l.old_value), new_value: bacaJson(l.new_value) })),
+    });
   } catch (error) {
     console.error('Error getting pengurus activity logs:', error);
     return res.status(500).json({

@@ -118,8 +118,10 @@ async function logKelembagaanActivity({
         entity_type: entityType,
         entity_id: entityId,
         entity_name: entityName,
-        old_value: oldValue ? JSON.stringify(oldValue) : null,
-        new_value: newValue ? JSON.stringify(newValue) : null,
+        // Kolom jsonb: simpan objeknya langsung. JSON.stringify di sini bikin
+        // nilai ganda-encode (string berisi JSON) sehingga pembaca log salah baca.
+        old_value: oldValue || null,
+        new_value: newValue || null,
         user_id: userId,
         user_name: userName,
         user_role: userRole,
