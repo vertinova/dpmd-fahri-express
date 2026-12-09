@@ -190,8 +190,8 @@ const EVENT_TYPES = {
     saran: 'Bila akun tertentu sering gagal, minta pemiliknya mengganti sandi.',
   },
   brute_force: {
-    label: 'Brute Force Login', severity: 'high', info: 'Banyak login gagal beruntun dari satu IP — menebak sandi.',
-    apa: 'Banyak login gagal beruntun dari satu IP.',
+    label: 'Brute Force Login', severity: 'high', info: 'Login gagal ke ≥3 akun dalam 15 menit, atau ≥20 kali dalam sejam, dari satu IP — menebak sandi.',
+    apa: 'Login gagal ke banyak akun (≥3 dalam 15 menit) atau berulang ≥20 kali dalam sejam dari satu IP. Lupa sandi biasa (beberapa kali gagal di satu akun) tidak dihitung.',
     tujuan: 'Menebak sandi dengan mencoba banyak kombinasi.',
     dampak: 'Akun dengan sandi lemah bisa diambil alih.',
     mitigasi: 'Skor IP naik tinggi sehingga IP diblokir otomatis.',
@@ -333,7 +333,7 @@ const FLOOD_THRESHOLDS = {
   window_ms: 5 * 60 * 1000,
   unauthorized: 40, // 401/403
   not_found: 80, // 404
-  login_failed: 6, // → brute_force
+  // Login gagal → brute_force: lihat socAturan.polaBruteForce (≥3 akun/15 mnt atau ≥20/jam).
 };
 
 /** Folder berkas yang dihitung untuk storage aplikasi. */

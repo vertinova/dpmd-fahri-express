@@ -14,6 +14,7 @@ const geo = require('./serverGeo.service');
 const security = require('./serverSecurity.service');
 const aturan = require('./socAturan');
 const analis = require('./socAnalis.service');
+const duaLangkah = require('./duaLangkah.service');
 const { EVENT_TYPES } = require('../config/serverManagement');
 const { selang } = require('../config/dialek');
 
@@ -24,6 +25,9 @@ const STATUS_TERBUKA = ['baru', 'ditangani'];
 const STATUS_TUTUP = ['selesai', 'positif_palsu'];
 const STATUS_SEMUA = [...STATUS_TERBUKA, ...STATUS_TUTUP];
 const TIPE_BERBAHAYA = ['brute_force', 'honeypot', 'auto_blocked', 'sql_injection', 'command_injection'];
+// Isi insiden IP yang boleh ditutup sebagai lupa sandi: keluarga login + 429 dari limiter login.
+const TIPE_LUPA_SANDI = [...aturan.KELUARGA_LOGIN, 'rate_limit'];
+const HARI_ABAI = 7; // insiden positif palsu meredam insiden serupa selama ini
 
 let berjalan = false;
 let aiSibuk = false;
@@ -99,7 +103,25 @@ const buatInsiden = async (hasil, { ip, userId, at }) => {
 };
 
 /** Konteks satu siklus: cache insiden terbuka per kunci + tumpukan penempelan. */
-const siklusBaru = () => ({ terbuka: new Map(), tumpuk: new Map() });
+const siklusBaru = () => ({ terbuka: new Map(), tumpuk: new Map(), redam: new Map() });
+
+/**
+ * Insiden berkunci & berkategori sama yang ditandai positif palsu dalam
+ * HARI_ABAI hari meredam insiden baru yang tidak lebih berat darinya.
+ */
+const diredam = async (sk, kunci, hasil) => {
+  const k = `${kunci}|${hasil.kategori}`;
+  if (!sk.redam.has(k)) {
+    const baris = await store.query(
+      `SELECT severity FROM soc_insiden WHERE kunci = ? AND kategori = ? AND status = 'positif_palsu'
+          AND selesai_at > NOW() - ${selang(HARI_ABAI, 'DAY')}`,
+      kunci, hasil.kategori,
+    );
+    sk.redam.set(k, baris.map((b) => b.severity).sort(aturan.bandingSeverity).pop() || null);
+  }
+  const batas = sk.redam.get(k);
+  return !!batas && aturan.bandingSeverity(hasil.severity, batas) <= 0;
+};
 
 /**
  * Terapkan hasil penilaian pada satu event/login: buka insiden baru, atau
@@ -112,7 +134,7 @@ const terapkan = async (sk, hasil, kunci, info) => {
     sk.terbuka.set(kunci, ins);
   }
   if (!ins) {
-    if (!hasil?.buka) return;
+    if (!hasil?.buka || await diredam(sk, kunci, hasil)) return;
     ins = await buatInsiden(hasil, info);
     sk.terbuka.set(kunci, ins);
     if (aturan.bandingSeverity(ins.severity, 'high') >= 0) kirimNotif(ins, hasil.judul);
@@ -147,6 +169,29 @@ const selesaikanSiklus = async (sk) => {
     const tipe = [...t.tipe].map(([k, v]) => `${k} ×${v}`).join(', ');
     await catat(id, 'sistem', 'event', `${t.n} event baru (tipe: ${tipe})`);
   }
+};
+
+/**
+ * Pemilik akun berhasil masuk (lolos 2FA) dari IP yang tadi gagal berulang:
+ * tutup insiden IP itu sebagai positif palsu, asal isinya hanya event login.
+ */
+const tutupLupaSandi = async (sk, ip, user, gagal) => {
+  const kunci = `ip:${ip}`;
+  const ins = await cariTerbuka(kunci);
+  if (!ins) return;
+  const [lain] = await store.query(
+    `SELECT 1 AS ada FROM soc_insiden_event se JOIN server_security_events e ON e.id = se.ref_id
+      WHERE se.insiden_id = ? AND se.sumber = 'keamanan' AND e.event_type NOT IN (${placeholder(TIPE_LUPA_SANDI.length)}) LIMIT 1`,
+    ins.id, ...TIPE_LUPA_SANDI,
+  );
+  if (lain) return;
+  const isi = `Lupa sandi: ${user.name} berhasil masuk dengan 2FA dari IP ini setelah ${gagal} kali gagal.`;
+  await store.execute(
+    `UPDATE soc_insiden SET status = 'positif_palsu', selesai_at = NOW(), ditutup_oleh = 'sistem', catatan_tutup = ?, updated_at = NOW() WHERE id = ?`,
+    isi, ins.id,
+  );
+  await catat(ins.id, 'sistem', 'status', `Status diubah: ${ins.status} → positif_palsu (ditutup otomatis). ${isi}`);
+  sk.terbuka.delete(kunci);
 };
 
 /* ------------------------------------------------------------ korelasi -- */
@@ -219,7 +264,10 @@ const korelasiLogin = async (cfg, sk) => {
   for (const l of logins) {
     if (String(l.status).toLowerCase() !== 'success' || !l.ip_address) continue;
     const at = new Date(l.created_at || Date.now());
-    const [user] = await store.query('SELECT name, role FROM users WHERE id = ?', l.user_id);
+    const [user] = await store.query(
+      'SELECT u.name, u.role, u.email, a.nipd FROM users u LEFT JOIN aparatur_desa a ON a.id = u.aparatur_desa_id WHERE u.id = ?',
+      l.user_id,
+    );
     if (!user) continue;
     const [pernah] = await store.query(
       `SELECT 1 AS ada FROM login_histories WHERE user_id = ? AND ip_address = ? AND status = 'success' AND id < ? AND created_at >= ? LIMIT 1`,
@@ -228,21 +276,33 @@ const korelasiLogin = async (cfg, sk) => {
     const g = geo.dariCache(l.ip_address);
     if (!g) geo.antre(l.ip_address);
     // IP kantor/internal dipakai bersama: event berbahaya di sana bukan tanda akun disalahgunakan.
-    let berbahaya = false;
+    let bukti = { jenis: 'bersih' };
     if (!internal(l.ip_address) && !ipKantor.has(l.ip_address)) {
-      const [b] = await store.query(
-        `SELECT 1 AS ada FROM server_security_events
+      const baris = await store.query(
+        `SELECT event_type, CASE WHEN event_type = 'login_failed' THEN detail END AS detail,
+                COUNT(*) AS n, MIN(created_at) AS awal, BOOL_OR(blocked) AS blocked
+           FROM server_security_events
           WHERE ip_address = ? AND created_at >= ? AND created_at <= ?
-            AND (event_type IN (${placeholder(TIPE_BERBAHAYA.length)}) OR blocked = TRUE) LIMIT 1`,
+            AND (event_type IN (${placeholder(TIPE_BERBAHAYA.length)}) OR blocked = TRUE OR event_type = 'login_failed')
+          GROUP BY 1, 2 LIMIT 500`,
         l.ip_address, new Date(at.getTime() - 86400000), at, ...TIPE_BERBAHAYA,
       );
-      berbahaya = !!b;
+      bukti = aturan.buktiIp(baris, [user.email, user.nipd]);
+    }
+    let lupaSandi = null;
+    if (bukti.jenis === 'lupa_sandi') {
+      // 2FA yang sudah aktif SEBELUM gagal pertama = yang masuk pasti pemilik (bukan penebak yang memasang 2FA-nya sendiri).
+      const [t] = await store.query('SELECT aktif_at FROM user_totp WHERE user_id = ?', l.user_id);
+      const duaLangkahAktif = duaLangkah.wajib2fa(user.role) && !!t?.aktif_at && new Date(t.aktif_at) <= bukti.awal;
+      lupaSandi = { gagal: bukti.gagal, duaLangkah: duaLangkahAktif };
+      if (duaLangkahAktif) await tutupLupaSandi(sk, l.ip_address, user, bukti.gagal);
     }
     const hasil = aturan.nilaiLogin(l, {
       peran: String(user.role).toLowerCase(),
       ipPernahDipakai: !!pernah,
       negara: g?.cc || null,
-      ipBerbahaya: berbahaya,
+      ipBerbahaya: bukti.jenis === 'serangan',
+      lupaSandi,
       jamWib: jamWib(at),
       jamSepiMulai: cfg.jam_sepi_mulai,
       jamSepiSelesai: cfg.jam_sepi_selesai,
@@ -614,6 +674,14 @@ const ubahStatus = async (id, status, catatan, pelaku) => {
   await store.execute(`UPDATE soc_insiden SET ${set.join(', ')} WHERE id = ?`, ...param, ins.id);
   aiGagal.delete(ins.id);
   await catat(ins.id, pelaku, 'status', `Status diubah: ${ins.status} → ${status}${catatanBersih ? `. Catatan: ${catatanBersih}` : ''}`);
+  if (status === 'positif_palsu') {
+    // Bukan serangan: lepaskan blokir OTOMATIS IP ini (blokir manual superadmin dibiarkan).
+    const b = ins.ip_address && !internal(ins.ip_address) ? security.isBlocked(ins.ip_address) : null;
+    if (b?.auto && b.kunci === ins.ip_address) {
+      await security.unblockIp(ins.ip_address);
+      await catat(ins.id, pelaku, 'tindakan', `Blokir otomatis IP ${ins.ip_address} dibuka karena insiden bukan serangan`);
+    }
+  }
   return detail(ins.id);
 };
 

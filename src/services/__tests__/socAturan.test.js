@@ -1,5 +1,5 @@
 const {
-  nilaiEvent, nilaiLogin, nilai2fa, perubahanSuperadmin, bandingSeverity, kunciEvent,
+  nilaiEvent, nilaiLogin, nilai2fa, perubahanSuperadmin, bandingSeverity, kunciEvent, polaBruteForce, buktiIp,
 } = require('../socAturan');
 // Cermin soc.service: RFC1918 + LAN DPMD 172.168.x.x.
 const privat = (ip) => /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|172\.168\.)/.test(ip);
@@ -93,4 +93,54 @@ test('bandingSeverity mengurutkan low<medium<high<critical', () => {
   expect(bandingSeverity('low', 'medium')).toBeLessThan(0);
   expect(bandingSeverity('critical', 'high')).toBeGreaterThan(0);
   expect(bandingSeverity('high', 'high')).toBe(0);
+});
+
+describe('polaBruteForce', () => {
+  const t0 = 10 * 3600000;
+  const g = (n, akun = 'desa@x.id', jarak = 60000) => Array.from({ length: n }, (_, i) => ({ t: t0 - i * jarak, akun }));
+
+  test('lupa sandi di satu akun tidak ditandai sampai 20 kali/jam', () => {
+    expect(polaBruteForce(g(10), t0)).toBeNull();
+    expect(polaBruteForce(g(19, 'desa@x.id', 3 * 60000), t0)).toBeNull();
+    expect(polaBruteForce(g(20, 'desa@x.id', 3 * 60000), t0)).toMatch(/20 login gagal dalam 60 menit/);
+  });
+  test('menebak >=3 akun dalam 15 menit ditandai cepat', () => {
+    const daftar = [...g(3, 'a@x.id'), { t: t0, akun: 'b@x.id' }, { t: t0, akun: 'c@x.id' }];
+    expect(polaBruteForce(daftar, t0)).toMatch(/5 login gagal ke 3 akun/);
+    expect(polaBruteForce([...g(3, 'a@x.id'), { t: t0, akun: 'b@x.id' }], t0)).toBeNull();
+    // akun ketiga sudah lewat 15 menit → tidak dihitung
+    expect(polaBruteForce([...g(4, 'a@x.id'), { t: t0, akun: 'b@x.id' }, { t: t0 - 16 * 60000, akun: 'c@x.id' }], t0)).toBeNull();
+  });
+});
+
+describe('buktiIp', () => {
+  const awal = new Date('2026-12-09T01:00:00Z');
+  const gagal = (email, alasan = 'sandi salah', n = 6) => ({ event_type: 'login_failed', detail: `Email: ${email} (${alasan})`, n, awal, blocked: false });
+  const ev = (event_type) => ({ event_type, detail: null, n: 1, awal, blocked: event_type === 'blocked_request' });
+  const milik = ['desa@x.id', '320101'];
+
+  test('hanya login gagal tanpa event berbahaya = bersih', () => {
+    expect(buktiIp([gagal('lain@x.id')], milik)).toEqual({ jenis: 'bersih' });
+  });
+  test('brute force ke akun sendiri (+ salah ketik email) = lupa sandi', () => {
+    const r = buktiIp([gagal('DESA@x.id', 'sandi salah', 20), gagal('desa@xx.id', 'email tidak terdaftar'), ev('brute_force'), ev('auto_blocked'), ev('blocked_request')], milik);
+    expect(r).toEqual({ jenis: 'lupa_sandi', gagal: 20, awal });
+    expect(buktiIp([gagal('320101', 'sandi salah', 7), ev('brute_force')], milik).jenis).toBe('lupa_sandi');
+  });
+  test('gagal ke akun orang lain atau event serangan lain = serangan', () => {
+    expect(buktiIp([gagal('desa@x.id'), gagal('kades@x.id'), ev('brute_force')], milik).jenis).toBe('serangan');
+    expect(buktiIp([gagal('desa@x.id'), ev('brute_force'), ev('sql_injection')], milik).jenis).toBe('serangan');
+    expect(buktiIp([gagal('x@y.id', 'email tidak terdaftar'), ev('brute_force')], milik).jenis).toBe('serangan');
+    expect(buktiIp([ev('honeypot')], milik).jenis).toBe('serangan');
+  });
+});
+
+describe('nilaiLogin lupa sandi', () => {
+  const dasar = { peran: 'desa', ipPernahDipakai: true, negara: 'ID', ipBerbahaya: false, jamWib: 10 };
+  test('lolos 2FA tidak membuka insiden; tanpa 2FA high', () => {
+    expect(nilaiLogin({ user_id: 5 }, { ...dasar, lupaSandi: { gagal: 20, duaLangkah: true } })).toBeNull();
+    expect(nilaiLogin({ user_id: 5 }, { ...dasar, lupaSandi: { gagal: 20, duaLangkah: false } })).toMatchObject({
+      severity: 'high', judul: 'Login berhasil setelah 20 kali gagal (akun tanpa 2FA)',
+    });
+  });
 });

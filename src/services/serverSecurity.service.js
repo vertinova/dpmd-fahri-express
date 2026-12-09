@@ -24,6 +24,7 @@ const store = require('./serverStore.service');
 const alerts = require('./serverAlerts.service');
 const { selang, gabungTeks, saatBentrok, epochDetik } = require('../config/dialek');
 const geo = require('./serverGeo.service');
+const socAturan = require('./socAturan');
 const {
   IP_TEPERCAYA,
   EVENT_TYPES,
@@ -497,16 +498,20 @@ const onLoginFailed = ({ ip, email, userAgent, alasan }) => {
   const i = bersihkanIp(ip);
   const b = banjir.get(i) || { unauth: [], nf: [], login: [], flagged: {} };
   banjir.set(i, b);
-  const n = dorong(b.login, Date.now());
+  const now = Date.now();
+  const akun = String(email || '-').slice(0, 120);
+  b.login = b.login.filter((g) => g.t >= now - 60 * 60000);
+  b.login.push({ t: now, akun: akun.toLowerCase() });
   recordEvent({
     ip: i, type: 'login_failed', method: 'POST', path: '/api/auth/login', userAgent,
-    detail: `Email: ${String(email || '-').slice(0, 120)} (${alasan})`,
+    detail: `Email: ${akun} (${alasan})`,
   });
-  if (n >= FLOOD_THRESHOLDS.login_failed && (!b.flagged.bf || Date.now() - b.flagged.bf > FLOOD_THRESHOLDS.window_ms)) {
-    b.flagged.bf = Date.now();
+  const pola = socAturan.polaBruteForce(b.login, now);
+  if (pola && (!b.flagged.bf || now - b.flagged.bf > 15 * 60000)) {
+    b.flagged.bf = now;
     recordEvent({
       ip: i, type: 'brute_force', method: 'POST', path: '/api/auth/login', userAgent,
-      detail: `${n} login gagal dalam 5 menit, terakhir untuk ${String(email || '-').slice(0, 120)}`,
+      detail: `${pola}, terakhir untuk ${akun}`,
     });
   }
 };
@@ -1355,6 +1360,7 @@ const start = () => {
     while (hitunganTipe.length && hitunganTipe[0].t < batas) hitunganTipe.shift();
     // Pangkas pelacak IP yang sudah diam supaya memori tidak tumbuh terus.
     for (const [ip, b] of banjir) {
+      b.login = b.login.filter((g) => g.t >= batas);
       if (!b.unauth.length && !b.nf.length && !b.login.length) banjir.delete(ip);
     }
     for (const ip of skorIp.keys()) skorSaatIni(ip) || skorIp.delete(ip);

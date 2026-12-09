@@ -76,6 +76,8 @@ const nilaiLogin = (login, ctx) => {
   const superadmin = ctx.peran === 'superadmin';
 
   if (ctx.ipBerbahaya) tambah('critical', 'Login berhasil dari IP yang sebelumnya menyerang');
+  // Lupa sandi yang lolos 2FA tidak dinilai di sini (pemanggil menutup insidennya); tanpa 2FA tetap dicurigai.
+  else if (ctx.lupaSandi && !ctx.lupaSandi.duaLangkah) tambah('high', `Login berhasil setelah ${ctx.lupaSandi.gagal} kali gagal (akun tanpa 2FA)`);
   if (ctx.negara && ctx.negara !== 'ID') tambah('high', `Login dari luar negeri (${ctx.negara})`);
   if (superadmin && !ctx.ipPernahDipakai) tambah('high', 'Login superadmin dari IP baru');
   if (superadmin && (ctx.jamWib >= mulai || ctx.jamWib < selesai)) tambah('medium', 'Login superadmin di luar jam kerja');
@@ -87,6 +89,41 @@ const nilaiLogin = (login, ctx) => {
 const emailDariDetail = (detail) => {
   const m = /^Email:\s*(.+?)\s*\(/.exec(String(detail || ''));
   return m ? m[1] : null;
+};
+
+/**
+ * Pola login gagal satu IP: alasan brute force, atau null.
+ * `gagal` = [{ t, akun }] 60 menit terakhir. Limiter login sudah membatasi
+ * 5 percobaan/5 menit, jadi orang lupa sandi (satu akun) baru ditandai
+ * bila gigih ≥20 kali/jam; menebak banyak akun (≥3) cepat ditandai.
+ */
+const polaBruteForce = (gagal, sekarang) => {
+  const baru = gagal.filter((g) => g.t >= sekarang - 15 * 60000);
+  const ragam = new Set(baru.map((g) => g.akun)).size;
+  if (ragam >= 3 && baru.length >= 5) return `${baru.length} login gagal ke ${ragam} akun berbeda dalam 15 menit`;
+  if (gagal.length >= 20) return `${gagal.length} login gagal dalam 60 menit`;
+  return null;
+};
+
+// Event yang wajar muncul saat pemilik akun lupa sandi (gagal, ditandai, diblokir, ditolak).
+const KELUARGA_LOGIN = new Set(['login_failed', 'brute_force', 'auto_blocked', 'blocked_request']);
+
+/**
+ * Bukti berbahaya dari IP sebelum login sukses. `baris` dikelompokkan per
+ * event_type (+ detail untuk login_failed): { event_type, detail, n, awal, blocked }.
+ * `identitas` = email/NIPD milik akun yang berhasil masuk.
+ * → { jenis: 'bersih' } | { jenis: 'serangan' } | { jenis: 'lupa_sandi', gagal, awal }
+ */
+const buktiIp = (baris, identitas) => {
+  const bahaya = baris.filter((b) => b.event_type !== 'login_failed' || b.blocked);
+  if (!bahaya.length) return { jenis: 'bersih' };
+  if (bahaya.some((b) => !KELUARGA_LOGIN.has(b.event_type))) return { jenis: 'serangan' };
+  const milik = new Set(identitas.filter(Boolean).map((x) => String(x).toLowerCase()));
+  // Email/NIPD tak terdaftar = salah ketik, bukan percobaan ke akun orang lain.
+  const gagal = baris.filter((b) => b.event_type === 'login_failed' && !/tidak terdaftar\)$/.test(b.detail || ''));
+  if (!gagal.length || gagal.some((b) => !milik.has(String(emailDariDetail(b.detail) || '').toLowerCase()))) return { jenis: 'serangan' };
+  const awal = Math.min(...baris.map((b) => new Date(b.awal).getTime()));
+  return { jenis: 'lupa_sandi', gagal: gagal.reduce((t, b) => t + Number(b.n), 0), awal: new Date(awal) };
 };
 
 const nilai2fa = (daftar) => {
@@ -115,4 +152,6 @@ const perubahanSuperadmin = (idLama, idBaru) => ({
   hapus: [...idLama].filter((x) => !idBaru.has(x)),
 });
 
-module.exports = { bandingSeverity, kunciEvent, nilaiEvent, nilaiLogin, nilai2fa, emailDariDetail, perubahanSuperadmin };
+module.exports = {
+  bandingSeverity, kunciEvent, nilaiEvent, nilaiLogin, nilai2fa, emailDariDetail, perubahanSuperadmin, polaBruteForce, buktiIp, KELUARGA_LOGIN,
+};
