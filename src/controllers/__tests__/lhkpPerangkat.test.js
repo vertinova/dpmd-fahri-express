@@ -95,3 +95,23 @@ test('putuskanAdmin oleh non-operator 403; tolak tanpa catatan 422', async () =>
 test('teruskanAdmin oleh non-operator 403', async () => {
   expect((await panggil('teruskanAdmin', { body: { tahun: 2026, bulan: 12 } })).statusCode).toBe(403);
 });
+
+test('batalkanLhkp menolak tanggal tidak sah', async () => {
+  const r = await panggil('batalkanLhkp', { body: { tanggal: '2026-02-30' } });
+  expect(r.statusCode).toBe(422);
+  expect(r.body.message).toMatch(/Tanggal tidak sah/);
+});
+
+test('batalkanAdmin oleh non-operator 403; tanpa tanggal 422', async () => {
+  const params = { id: '5' };
+  expect((await panggil('batalkanAdmin', { params, body: { tanggal: '2026-12-02' } })).statusCode).toBe(403);
+  expect((await panggil('batalkanAdmin', { operatorDesa: true, params, body: {} })).statusCode).toBe(422);
+});
+
+test('batalkanAdmin laporan yang sudah diteruskan ke DPMD 409', async () => {
+  mockKueri.mockResolvedValueOnce([{ id: 5, user_id: 7, tahun: 2026, bulan: 12, diteruskan_at: new Date() }]);
+  require('../../config/prisma').users.findUnique.mockResolvedValueOnce({ role: 'perangkat_desa', desa_id: 3 });
+  const r = await panggil('batalkanAdmin', { operatorDesa: true, kelompokAbsensi: 'perangkat_desa', params: { id: '5' }, body: { tanggal: '2026-12-02' } });
+  expect(r.statusCode).toBe(409);
+  expect(r.body.message).toMatch(/sudah dikirim ke DPMD/);
+});

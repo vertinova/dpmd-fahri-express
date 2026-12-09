@@ -17,6 +17,7 @@ const { kueri, jalankan } = require('../config/sqlMentah');
 const NAMA_BULAN = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
 const BISA_DIUBAH = ['draft', 'ditolak'];
 const PESAN_TERKUNCI = 'Kegiatan ini sudah dikirim atau disetujui, tidak bisa diubah';
+const PESAN_SUDAH_DITERUSKAN = 'LHKP bulan ini sudah dikirim ke DPMD, tidak bisa dibatalkan';
 const FOTO_DIR = path.join(__dirname, '../../storage/uploads/lhkp-perangkat');
 const FOTO_MAKS_BYTE = 3 * 1024 * 1024;
 const JENIS_FOTO = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' };
@@ -198,11 +199,15 @@ async function kabariPerangkat(lhkp, status, catatan, daftarTanggal) {
   const label = daftarTanggal.length === 1
     ? tanggalPanjang(daftarTanggal[0])
     : `${daftarTanggal.length} hari (${NAMA_BULAN[lhkp.bulan - 1]} ${lhkp.tahun})`;
+  const judul = { disetujui: 'LHKP disetujui', ditolak: 'LHKP ditolak', dibatalkan: 'Persetujuan LHKP dibatalkan' };
+  const isi = {
+    disetujui: `LHKP ${label} Anda disetujui.${catatan ? ` Catatan: ${catatan}` : ''}`,
+    ditolak: `LHKP ${label} Anda ditolak: ${catatan}. Perbaiki lalu kirim ulang.`,
+    dibatalkan: `Persetujuan LHKP ${label} dibatalkan operator desa dan akan diperiksa ulang.`,
+  };
   const payload = {
-    title: status === 'disetujui' ? 'LHKP disetujui' : 'LHKP ditolak',
-    body: status === 'disetujui'
-      ? `LHKP ${label} Anda disetujui.${catatan ? ` Catatan: ${catatan}` : ''}`
-      : `LHKP ${label} Anda ditolak: ${catatan}. Perbaiki lalu kirim ulang.`,
+    title: judul[status],
+    body: isi[status],
     icon: '/logo-192.png', badge: '/logo-96.png', tag: 'lhkp_perangkat',
     data: { type: 'lhkp_perangkat', url: '/presensi-desa?tab=lhkp' },
   };
@@ -350,7 +355,57 @@ const lhkpController = {
     }
   },
 
+  /** POST /lhkp/batal  Body: { tanggal } — kembalikan hari terkirim/disetujui ke draft, selama belum diteruskan ke DPMD. */
+  async batalkanLhkp(req, res) {
+    try {
+      const { tanggal, error } = bacaTanggal(req.body?.tanggal);
+      if (error) return gagal(res, 422, error);
+      const userId = String(req.user.id);
+      const n = await jalankan(
+        `UPDATE "lhkp_perangkat_kegiatan" SET "status" = 'draft', "dikirim_at" = NULL, "catatan" = NULL, "diputus_oleh" = NULL, "diputus_at" = NULL, "updated_at" = CURRENT_TIMESTAMP(0) WHERE "tanggal" = ? AND "status" IN ('dikirim', 'disetujui') AND "lhkp_id" IN (SELECT "id" FROM "lhkp_perangkat" WHERE "user_id" = ? AND "diteruskan_at" IS NULL)`,
+        [tanggal, userId],
+      );
+      if (!n) {
+        const [l] = await kueri(
+          `SELECT "diteruskan_at" FROM "lhkp_perangkat" WHERE "user_id" = ? AND "tahun" = ? AND "bulan" = ?`,
+          [userId, Number(tanggal.slice(0, 4)), Number(tanggal.slice(5, 7))],
+        );
+        if (l?.diteruskan_at) return gagal(res, 409, PESAN_SUDAH_DITERUSKAN);
+        return gagal(res, 422, 'Tidak ada kegiatan terkirim atau disetujui pada tanggal ini');
+      }
+      return res.json({ success: true, message: `LHKP ${tanggalPanjang(tanggal)} dibatalkan dan kembali menjadi draft.`, data: { jumlah: n } });
+    } catch (error) {
+      logger.error('[LHKP] Batalkan LHKP error:', error);
+      return gagal(res, 500, 'Gagal membatalkan LHKP');
+    }
+  },
+
   // ── Operator desa / Bidang Pemdes ─────────────────────────────────────────
+
+  /** POST /admin/lhkp/:id/batal  Body: { tanggal } — batalkan persetujuan satu hari, selama belum diteruskan ke DPMD. */
+  async batalkanAdmin(req, res) {
+    try {
+      if (!req.operatorDesa) return gagal(res, 403, 'Hanya operator desa yang membatalkan persetujuan LHKP');
+      const id = String(req.params.id || '');
+      if (!/^\d+$/.test(id)) return gagal(res, 400, 'ID LHKP tidak valid');
+      const { tanggal, error } = bacaTanggal(req.body?.tanggal);
+      if (error) return gagal(res, 422, error);
+      const [l] = await kueri(`${SELECT_LHKP} WHERE "id" = ?`, [id]);
+      if (!l || !(await bantu().sasaranSesuai(req, l.user_id))) return gagal(res, 404, 'LHKP tidak ditemukan');
+      if (l.diteruskan_at) return gagal(res, 409, PESAN_SUDAH_DITERUSKAN);
+      // EXISTS = penjaga balapan dengan teruskanAdmin.
+      const n = await jalankan(
+        `UPDATE "lhkp_perangkat_kegiatan" SET "status" = 'dikirim', "catatan" = NULL, "diputus_oleh" = NULL, "diputus_at" = NULL, "updated_at" = CURRENT_TIMESTAMP(0) WHERE "lhkp_id" = ? AND "tanggal" = ? AND "status" = 'disetujui' AND EXISTS (SELECT 1 FROM "lhkp_perangkat" l WHERE l."id" = "lhkp_perangkat_kegiatan"."lhkp_id" AND l."diteruskan_at" IS NULL)`,
+        [id, tanggal],
+      );
+      if (!n) return gagal(res, 409, 'Tidak ada kegiatan disetujui pada tanggal ini');
+      kabariPerangkat(l, 'dibatalkan', '', [tanggal]).catch((e) => logger.warn('[LHKP] Notifikasi ke perangkat gagal:', e));
+      return res.json({ success: true, message: 'Persetujuan dibatalkan, hari itu kembali menunggu pemeriksaan' });
+    } catch (error) {
+      logger.error('[LHKP] Batalkan admin error:', error);
+      return gagal(res, 500, 'Gagal membatalkan persetujuan LHKP');
+    }
+  },
 
   /** GET /admin/lhkp?tahun&bulan[&desa_id|kecamatan_id] */
   async daftarAdmin(req, res) {

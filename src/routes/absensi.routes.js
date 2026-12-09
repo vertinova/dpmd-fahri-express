@@ -47,6 +47,7 @@ router.put('/lhkp/kegiatan/:id', ...swalayan, lhkp.ubahKegiatan);
 router.delete('/lhkp/kegiatan/:id', ...swalayan, lhkp.hapusKegiatan);
 router.post('/lhkp/kirim', ...swalayan, lhkp.kirimLhkp);
 router.get('/leaderboard', ...swalayan, absensiController.getLeaderboard);
+router.post('/lhkp/batal', ...swalayan, lhkp.batalkanLhkp);
 }
 router.get('/success-messages', ...swalayan, absensiController.getSuccessMessages);
 if (!perangkat) {
@@ -91,6 +92,7 @@ router.get('/admin/lhkp/semua', auth, checkAbsensiAdmin, lhkp.semuaAdmin);
 router.post('/admin/lhkp/teruskan', auth, checkAbsensiAdmin, lhkp.teruskanAdmin);
 router.get('/admin/lhkp/:id', auth, checkAbsensiAdmin, lhkp.detailAdmin);
 router.post('/admin/lhkp/:id/putuskan', auth, checkAbsensiAdmin, lhkp.putuskanAdmin);
+router.post('/admin/lhkp/:id/batal', auth, checkAbsensiAdmin, lhkp.batalkanAdmin);
 }
 
 // Titik lokasi khusus absen reguler — khusus superadmin.
