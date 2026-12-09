@@ -134,6 +134,11 @@ const MITIGASI_WAF = 'Permintaan anonim dengan pola ini langsung ditolak 403 ole
 const EVENT_TYPES = {
   wazuh_alert: {
     label: 'Peringatan Wazuh', severity: 'medium', info: 'Peringatan dari sensor Wazuh di host/container Proxmox.',
+    apa: 'Sensor Wazuh di host atau container mencatat kejadian yang cocok dengan salah satu aturannya (mis. login SSH gagal, berkas sistem berubah, proses mencurigakan). Nama mesin, nomor aturan, dan uraiannya ada di detail.',
+    tujuan: 'Tergantung aturannya: bisa upaya masuk ke server, perubahan konfigurasi tanpa izin, atau sekadar aktivitas admin yang sah.',
+    dampak: 'Peringatan ini hanya laporan dari sensor; tingkat bahayanya mengikuti level aturan Wazuh.',
+    mitigasi: 'Dicatat saja: peringatan Wazuh tidak menaikkan skor ancaman IP dan tidak memicu blokir otomatis.',
+    saran: 'Cocokkan nomor aturan di detail dengan dasbor Wazuh, lalu periksa mesin yang disebut bila levelnya tinggi atau berulang.',
   },
   sql_injection: {
     label: 'SQL Injection', severity: 'critical', info: 'Upaya menyisipkan perintah SQL untuk membaca/merusak database.',
