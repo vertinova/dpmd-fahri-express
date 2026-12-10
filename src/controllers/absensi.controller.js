@@ -797,6 +797,21 @@ async function getAbsensiSettings(kelompok = 'pegawai') {
   };
 }
 
+// Gaya foto presensi (photobox): id template aktif & id pegawai peserta, disimpan
+// sebagai larik JSON di absensi_settings. Katalog templatenya ada di frontend.
+const KUNCI_GAYA_TEMPLATE = 'gaya_foto.template';
+const KUNCI_GAYA_PEGAWAI = 'gaya_foto.pegawai';
+async function bacaGayaFoto() {
+  const rows = await prisma.absensi_settings.findMany({ where: { key: { in: [KUNCI_GAYA_TEMPLATE, KUNCI_GAYA_PEGAWAI] } } });
+  const ambil = (k) => {
+    try {
+      const v = JSON.parse(rows.find((r) => r.key === k)?.value || '[]');
+      return Array.isArray(v) ? v.map(String) : [];
+    } catch { return []; }
+  };
+  return { template: ambil(KUNCI_GAYA_TEMPLATE), pegawai: ambil(KUNCI_GAYA_PEGAWAI) };
+}
+
 /**
  * Hitung telat masuk menit untuk sebuah record absensi
  * jam_masuk disimpan sebagai Date('1970-01-01T{WIB}+07:00'), jadi UTC = WIB - 7.
@@ -2034,6 +2049,7 @@ const absensiController = {
         userId,
         new Date(`${wibToday.dateString}T00:00:00.000Z`)
       );
+      const gaya = await bacaGayaFoto();
 
       return res.json({
         success: true,
@@ -2045,6 +2061,8 @@ const absensiController = {
           device_registered: !!user?.device_id,
           is_holiday: effectiveHoliday,
           holiday_reason: effectiveReason,
+          // null = foto biasa; larik = wajib bergaya sesuai salah satu template ini
+          gaya_foto: gaya.template.length && gaya.pegawai.includes(String(userId)) ? gaya.template : null,
           lokasi_absen: [
             { label: 'Kantor DPMD', latitude: KANTOR_LAT, longitude: KANTOR_LNG, radius_meter: MAX_DISTANCE_METERS, khusus: false },
             ...lokasiKhusus.map((l) => ({
@@ -2151,6 +2169,46 @@ const absensiController = {
    * Superadmin: Daftar titik lokasi khusus absensi reguler
    * GET /api/absensi/admin/lokasi-khusus?user_id=&q=
    */
+  /**
+   * Superadmin: template gaya foto aktif & pegawai pesertanya
+   * GET/PUT /api/absensi/admin/gaya-foto  Body PUT: { template: string[], pegawai: string[] }
+   */
+  async getGayaFoto(req, res) {
+    try {
+      return res.json({ success: true, data: await bacaGayaFoto() });
+    } catch (error) {
+      console.error('[Absensi] Get gaya foto error:', error);
+      return res.status(500).json({ success: false, message: 'Gagal mengambil pengaturan gaya foto' });
+    }
+  },
+
+  async setGayaFoto(req, res) {
+    try {
+      const { template, pegawai } = req.body || {};
+      const daftar = (v, pola, maks) => (Array.isArray(v) && v.length <= maks && v.every((x) => pola.test(String(x)))
+        ? [...new Set(v.map(String))] : null);
+      const t = daftar(template, /^[a-z0-9_]{1,40}$/, 100);
+      const p = daftar(pegawai, /^\d{1,20}$/, 2000);
+      if (!t || !p) return res.status(400).json({ success: false, message: 'Data template/pegawai tidak valid' });
+
+      const userId = BigInt(req.user.id);
+      for (const [key, value, description] of [
+        [KUNCI_GAYA_TEMPLATE, t, 'Template gaya foto presensi yang aktif'],
+        [KUNCI_GAYA_PEGAWAI, p, 'Pegawai yang wajib foto presensi bergaya'],
+      ]) {
+        await prisma.absensi_settings.upsert({
+          where: { key },
+          update: { value: JSON.stringify(value), updated_by: userId, updated_at: new Date() },
+          create: { key, value: JSON.stringify(value), description, updated_by: userId },
+        });
+      }
+      return res.json({ success: true, data: { template: t, pegawai: p } });
+    } catch (error) {
+      console.error('[Absensi] Set gaya foto error:', error);
+      return res.status(500).json({ success: false, message: 'Gagal menyimpan pengaturan gaya foto' });
+    }
+  },
+
   async getLokasiKhusus(req, res) {
     try {
       const { user_id, q } = req.query;

@@ -104,6 +104,8 @@ router.get('/admin/lokasi-khusus', auth, checkAbsensiAdmin, requireSuperadmin, a
 router.post('/admin/lokasi-khusus', auth, checkAbsensiAdmin, requireSuperadmin, absensiController.createLokasiKhusus);
 router.put('/admin/lokasi-khusus/:id', auth, checkAbsensiAdmin, requireSuperadmin, absensiController.updateLokasiKhusus);
 router.delete('/admin/lokasi-khusus/:id', auth, checkAbsensiAdmin, requireSuperadmin, absensiController.deleteLokasiKhusus);
+router.get('/admin/gaya-foto', auth, checkAbsensiAdmin, requireSuperadmin, absensiController.getGayaFoto);
+router.put('/admin/gaya-foto', auth, checkAbsensiAdmin, requireSuperadmin, absensiController.setGayaFoto);
 }
 router.put('/admin/set-device/:userId', auth, checkAbsensiAdmin, absensiController.adminSetDevice);
 router.post('/admin/manual', auth, checkAbsensiAdmin, absensiController.adminCreateAbsensi);
