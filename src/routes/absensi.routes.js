@@ -3,6 +3,7 @@ const absensiController = require('../controllers/absensi.controller');
 const lhkp = require('../controllers/lhkpPerangkat.controller');
 const attendanceAwardService = require('../services/attendanceAward.service');
 const { auth, checkAbsensiAdmin, requireSuperadmin } = require('../middlewares/auth');
+const { sembunyikanFotoPresensi } = require('../middlewares/sembunyikanFotoPresensi');
 
 /**
  * Absensi Routes — satu mesin, dua kelompok.
@@ -18,6 +19,9 @@ router.use((req, res, next) => {
   req.kelompokAbsensi = kelompok;
   next();
 });
+
+// Foto presensi pegawai di halaman admin hanya untuk superadmin.
+if (!perangkat) router.use('/admin', sembunyikanFotoPresensi);
 
 // Kelompok perangkat desa: rute swalayan hanya untuk akun perangkat_desa.
 const hanyaPerangkat = (req, res, next) => {
