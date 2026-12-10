@@ -800,16 +800,20 @@ async function getAbsensiSettings(kelompok = 'pegawai') {
 // Gaya foto presensi (photobox): id template aktif & id pegawai peserta, disimpan
 // sebagai larik JSON di absensi_settings. Katalog templatenya ada di frontend.
 const KUNCI_GAYA_TEMPLATE = 'gaya_foto.template';
+const KUNCI_GAYA_TEMPLATE_PULANG = 'gaya_foto.template_pulang';
 const KUNCI_GAYA_PEGAWAI = 'gaya_foto.pegawai';
 async function bacaGayaFoto() {
-  const rows = await prisma.absensi_settings.findMany({ where: { key: { in: [KUNCI_GAYA_TEMPLATE, KUNCI_GAYA_PEGAWAI] } } });
+  const rows = await prisma.absensi_settings.findMany({ where: { key: { in: [KUNCI_GAYA_TEMPLATE, KUNCI_GAYA_TEMPLATE_PULANG, KUNCI_GAYA_PEGAWAI] } } });
   const ambil = (k) => {
     try {
       const v = JSON.parse(rows.find((r) => r.key === k)?.value || '[]');
       return Array.isArray(v) ? v.map(String) : [];
     } catch { return []; }
   };
-  return { template: ambil(KUNCI_GAYA_TEMPLATE), pegawai: ambil(KUNCI_GAYA_PEGAWAI) };
+  const template = ambil(KUNCI_GAYA_TEMPLATE);
+  // Pulang belum pernah diatur → ikut template masuk (perilaku sebelum masuk/pulang dibedakan).
+  const adaPulang = rows.some((r) => r.key === KUNCI_GAYA_TEMPLATE_PULANG);
+  return { template, template_pulang: adaPulang ? ambil(KUNCI_GAYA_TEMPLATE_PULANG) : template, pegawai: ambil(KUNCI_GAYA_PEGAWAI) };
 }
 
 /**
@@ -2063,6 +2067,7 @@ const absensiController = {
           holiday_reason: effectiveReason,
           // null = foto biasa; larik = wajib bergaya sesuai salah satu template ini
           gaya_foto: gaya.template.length && gaya.pegawai.includes(String(userId)) ? gaya.template : null,
+          gaya_foto_pulang: gaya.template_pulang.length && gaya.pegawai.includes(String(userId)) ? gaya.template_pulang : null,
           lokasi_absen: [
             { label: 'Kantor DPMD', latitude: KANTOR_LAT, longitude: KANTOR_LNG, radius_meter: MAX_DISTANCE_METERS, khusus: false },
             ...lokasiKhusus.map((l) => ({
@@ -2171,7 +2176,7 @@ const absensiController = {
    */
   /**
    * Superadmin: template gaya foto aktif & pegawai pesertanya
-   * GET/PUT /api/absensi/admin/gaya-foto  Body PUT: { template: string[], pegawai: string[] }
+   * GET/PUT /api/absensi/admin/gaya-foto  Body PUT: { template: string[], template_pulang?: string[], pegawai: string[] }
    */
   async getGayaFoto(req, res) {
     try {
@@ -2184,17 +2189,19 @@ const absensiController = {
 
   async setGayaFoto(req, res) {
     try {
-      const { template, pegawai } = req.body || {};
+      const { template, template_pulang, pegawai } = req.body || {};
       const daftar = (v, pola, maks) => (Array.isArray(v) && v.length <= maks && v.every((x) => pola.test(String(x)))
         ? [...new Set(v.map(String))] : null);
       const t = daftar(template, /^[a-z0-9_]{1,40}$/, 100);
       const p = daftar(pegawai, /^\d{1,20}$/, 2000);
-      if (!t || !p) return res.status(400).json({ success: false, message: 'Data template/pegawai tidak valid' });
+      const tp = template_pulang === undefined ? undefined : daftar(template_pulang, /^[a-z0-9_]{1,40}$/, 100);
+      if (!t || !p || tp === null) return res.status(400).json({ success: false, message: 'Data template/pegawai tidak valid' });
 
       const userId = BigInt(req.user.id);
       for (const [key, value, description] of [
         [KUNCI_GAYA_TEMPLATE, t, 'Template gaya foto presensi yang aktif'],
         [KUNCI_GAYA_PEGAWAI, p, 'Pegawai yang wajib foto presensi bergaya'],
+        ...(tp ? [[KUNCI_GAYA_TEMPLATE_PULANG, tp, 'Template gaya foto absen pulang yang aktif']] : []),
       ]) {
         await prisma.absensi_settings.upsert({
           where: { key },
@@ -2202,7 +2209,7 @@ const absensiController = {
           create: { key, value: JSON.stringify(value), description, updated_by: userId },
         });
       }
-      return res.json({ success: true, data: { template: t, pegawai: p } });
+      return res.json({ success: true, data: await bacaGayaFoto() });
     } catch (error) {
       console.error('[Absensi] Set gaya foto error:', error);
       return res.status(500).json({ success: false, message: 'Gagal menyimpan pengaturan gaya foto' });
