@@ -47,7 +47,8 @@ function hitungMenitKerja(records, now = new Date()) {
     let berjalan = false;
     if (r.jam_keluar) {
       selesai = awalHari(r.tanggal) + menitJam(r.jam_keluar);
-      if (selesai < mulai) selesai += MENIT_HARI;
+      // Shift 24 jam keamanan ditandai eksplisit: jam pulangnya bisa ≥ jam masuk.
+      if (r.keluar_hari_berikutnya || selesai < mulai) selesai += MENIT_HARI;
     } else if (masuk[i + 1]) {
       selesai = titikMasuk(masuk[i + 1]);
       tanpaPulang = true;
@@ -110,4 +111,4 @@ function perUser(records) {
   return peta;
 }
 
-module.exports = { hitungMenitKerja, ringkasPeriode, batasPeriode, awalAmbil, sekarangWIB, perUser };
+module.exports = { hitungMenitKerja, ringkasPeriode, batasPeriode, awalAmbil, sekarangWIB, perUser, titikMasuk };

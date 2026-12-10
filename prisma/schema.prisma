@@ -1662,6 +1662,7 @@ model absensi_pegawai {
   tanggal            DateTime @db.Date
   jam_masuk          DateTime? @db.Time(0)
   jam_keluar         DateTime? @db.Time(0)
+  keluar_hari_berikutnya Boolean @default(false)
   status             absensi_pegawai_status @default(hadir)
   keterangan         String? @db.Citext
   foto_masuk         String? @db.Citext

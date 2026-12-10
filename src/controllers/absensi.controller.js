@@ -10,7 +10,7 @@ const logger = require('../utils/logger');
 const { SANDI_DEFAULT_PERANGKAT } = require('../config/sandiDefault');
 const { invalidateRoleCache } = require('../middlewares/auth');
 const duaLangkah = require('../services/duaLangkah.service');
-const { hitungMenitKerja, ringkasPeriode, awalAmbil, sekarangWIB, perUser } = require('../services/menitKerja');
+const { hitungMenitKerja, ringkasPeriode, awalAmbil, sekarangWIB, perUser, titikMasuk } = require('../services/menitKerja');
 const { kueri, jalankan, galatUnik, BatalTrx } = require('../config/sqlMentah');
 
 // Mesin yang sama melayani dua kelompok: 'pegawai' (/api/absensi) dan
@@ -729,7 +729,26 @@ async function kabariPerangkatCuti(pengajuan, pesan) {
 
 // ── Menit kerja (lihat services/menitKerja.js) ──────────────────────────────
 const tglUTC = (ymd) => new Date(`${ymd}T00:00:00.000Z`);
-const SELECT_MENIT = { id: true, user_id: true, tanggal: true, jam_masuk: true, jam_keluar: true };
+const SELECT_MENIT = { id: true, user_id: true, tanggal: true, jam_masuk: true, jam_keluar: true, keluar_hari_berikutnya: true };
+
+// ── Shift 24 jam petugas keamanan ───────────────────────────────────────────
+// Petugas keamanan jaga 24 jam: masuk pagi, pulang besok paginya. Tanpa ini absen
+// pulang besok pagi ditolak ("belum absen masuk hari ini") atau malah tercatat
+// sebagai absen masuk baru. Catatan masuk sebelum hari ini yang umurnya masih
+// <= 30 jam diperlakukan sebagai shift yang sedang berjalan.
+const BATAS_SHIFT_KEAMANAN_MENIT = 30 * 60;
+async function cariShiftKeamanan(userId, today) {
+  const kemarinLusa = new Date(today);
+  kemarinLusa.setUTCDate(kemarinLusa.getUTCDate() - 2);
+  const r = await prisma.absensi_pegawai.findFirst({
+    where: { user_id: userId, tanggal: { gte: kemarinLusa, lt: today }, jam_masuk: { not: null } },
+    orderBy: { tanggal: 'desc' },
+  });
+  // Sudah pulang di hari yang sama = shift biasa yang selesai, bukan lintas hari.
+  if (!r || (r.jam_keluar && !r.keluar_hari_berikutnya)) return null;
+  return sekarangWIB().menit - titikMasuk(r) <= BATAS_SHIFT_KEAMANAN_MENIT ? r : null;
+}
+const IZIN_HARIAN = ['izin', 'sakit', 'cuti'];
 
 /**
  * Tempelkan menit_kerja/tanpa_pulang/menit_berjalan ke catatan SATU user dan
@@ -1015,6 +1034,18 @@ const absensiController = {
       const todayStr = wib.dateString;
       const today = new Date(`${todayStr}T00:00:00.000Z`);
 
+      // Petugas keamanan yang shift-nya sejak kemarin belum ditutup sedang PULANG, bukan masuk.
+      if (!adalahPerangkat(req) && isWeekendWorker(user)) {
+        const shift = await cariShiftKeamanan(userId, today);
+        if (shift && !shift.jam_keluar) {
+          return res.status(400).json({
+            success: false,
+            code: 'SHIFT_BELUM_DITUTUP',
+            message: 'Shift Anda sejak kemarin belum ditutup. Silakan absen pulang terlebih dahulu.'
+          });
+        }
+      }
+
       const absensiSettings = await getAbsensiSettings(kelompokDari(req));
       let kantorPD;
       if (adalahPerangkat(req)) {
@@ -1195,7 +1226,7 @@ const absensiController = {
       // Validasi device
       const user = await prisma.users.findUnique({
         where: { id: userId },
-        select: { device_id: true }
+        select: { device_id: true, pegawai: { select: { status_kepegawaian: true, jabatan: true } } }
       });
 
       if (!user.device_id || user.device_id !== device_id) {
@@ -1219,9 +1250,16 @@ const absensiController = {
         kantorPD = siap.kantor;
       }
 
-      const existing = await prisma.absensi_pegawai.findUnique({
+      let existing = await prisma.absensi_pegawai.findUnique({
         where: { user_id_tanggal: { user_id: userId, tanggal: today } }
       });
+
+      // Petugas keamanan pulang besok pagi: tutup catatan shift kemarin.
+      let lintasHari = false;
+      if (!existing?.jam_masuk && !adalahPerangkat(req) && isWeekendWorker(user)) {
+        const shift = await cariShiftKeamanan(userId, today);
+        if (shift) { existing = shift; lintasHari = true; }
+      }
 
       if (!existing || !existing.jam_masuk) {
         return res.status(400).json({ success: false, message: 'Anda belum melakukan absen masuk hari ini' });
@@ -1237,7 +1275,8 @@ const absensiController = {
       let jarak;
 
       if (existing.status === 'hadir') {
-        const titik = await resolveTitikAbsen(userId, parseFloat(latitude), parseFloat(longitude), today, kantorPD);
+        // Tanggal catatan (bukan hari ini) supaya titik khusus shift lintas hari tetap berlaku.
+        const titik = await resolveTitikAbsen(userId, parseFloat(latitude), parseFloat(longitude), existing.tanggal, kantorPD);
 
         if (!titik.diterima) {
           return res.status(400).json({ success: false, message: pesanTerlaluJauh(titik) });
@@ -1261,6 +1300,7 @@ const absensiController = {
           longitude_keluar: parseFloat(longitude),
           jarak_keluar: Math.round(jarak),
           lokasi_keluar: `${latitude},${longitude}`,
+          keluar_hari_berikutnya: lintasHari,
           updated_at: new Date(),
         }
       });
@@ -1288,15 +1328,23 @@ const absensiController = {
       const wib = getWIB(now);
       const today = new Date(`${wib.dateString}T00:00:00.000Z`);
 
-      const absensi = await prisma.absensi_pegawai.findUnique({
+      let absensi = await prisma.absensi_pegawai.findUnique({
         where: { user_id_tanggal: { user_id: userId, tanggal: today } }
       });
 
       // Fetch user status_kepegawaian for telat check
       const userInfo = await prisma.users.findUnique({
         where: { id: userId },
-        select: { pegawai: { select: { status_kepegawaian: true } } }
+        select: { role: true, pegawai: { select: { status_kepegawaian: true, jabatan: true } } }
       });
+
+      // Petugas keamanan yang belum absen masuk hari ini: shift sejak kemarin (masih berjalan,
+      // atau baru ditutup pagi ini) tampil sebagai "hari ini" agar tombolnya Absen Pulang /
+      // sudah pulang, bukan Absen Masuk baru.
+      if (!adalahPerangkat(req) && !absensi?.jam_masuk && !IZIN_HARIAN.includes(absensi?.status) && isWeekendWorker(userInfo)) {
+        const shift = await cariShiftKeamanan(userId, today);
+        if (shift) absensi = { ...shift, shift_kemarin: true };
+      }
       const isNoTelat = NO_TELAT_STATUS.includes(userInfo?.pegawai?.status_kepegawaian);
 
       // Fetch settings for late calculation
@@ -1315,7 +1363,7 @@ const absensiController = {
         telat_masuk_menit = hitungTelatMenit(absensi.jam_masuk, jamMasukSetting);
       }
 
-      if (absensi?.jam_keluar) {
+      if (absensi?.jam_keluar && !absensi.keluar_hari_berikutnya) {
         const keluar = new Date(absensi.jam_keluar);
         const wibKeluar = getWIB(keluar);
         const keluarMinutes = wibKeluar.hours * 60 + wibKeluar.minutes;

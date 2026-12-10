@@ -25,6 +25,16 @@ describe('hitungMenitKerja', () => {
     expect(hitungMenitKerja([rec(1, '2026-12-01', '22:00', '06:00')], SEKARANG).get('1').menit).toBe(480);
   });
 
+  test('shift 24 jam keamanan: pulang besoknya pada jam ≥ jam masuk tetap 24 jam lebih', () => {
+    const r = { ...rec(1, '2026-12-01', '07:30', '07:45'), keluar_hari_berikutnya: true };
+    expect(hitungMenitKerja([r], SEKARANG).get('1')).toMatchObject({ menit: 24 * 60 + 15, tanpaPulang: false });
+  });
+
+  test('shift keamanan pulang besoknya lebih pagi dari jam masuk tidak ditambah dua kali', () => {
+    const r = { ...rec(1, '2026-12-01', '07:30', '06:00'), keluar_hari_berikutnya: true };
+    expect(hitungMenitKerja([r], SEKARANG).get('1').menit).toBe(22 * 60 + 30);
+  });
+
   test('lupa pulang berjalan sampai absen masuk berikutnya, ditandai', () => {
     const h = hitungMenitKerja([rec(1, '2026-12-01', '08:00', null), rec(2, '2026-12-02', '07:30', '16:00')], SEKARANG);
     expect(h.get('1')).toMatchObject({ menit: 24 * 60 - 30, tanpaPulang: true });
