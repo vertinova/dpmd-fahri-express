@@ -83,6 +83,8 @@ router.put('/admin/settings', auth, checkAbsensiAdmin, absensiController.updateS
 // Didaftarkan sebelum '/admin/:id' agar tidak tertangkap sebagai id absensi.
 if (perangkat) {
 router.get('/admin/desa-tanpa-koordinat', auth, checkAbsensiAdmin, absensiController.getDesaTanpaKoordinat);
+router.get('/admin/lokasi-desa', auth, checkAbsensiAdmin, absensiController.getLokasiDesa);
+router.put('/admin/lokasi-desa/:desaId', auth, checkAbsensiAdmin, absensiController.setLokasiDesa);
 router.post('/admin/reset-akun/:userId', auth, checkAbsensiAdmin, absensiController.resetAkunPerangkat);
 router.get('/admin/leaderboard', auth, checkAbsensiAdmin, absensiController.getLeaderboard);
 router.get('/admin/cuti', auth, checkAbsensiAdmin, absensiController.daftarCutiAdmin);

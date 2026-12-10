@@ -927,6 +927,11 @@ class BidangAkunDesaController {
       if (req.body.is_active !== undefined) data.is_active = Boolean(req.body.is_active);
 
       if (req.body.password) {
+        // Sama dengan reset 2FA: sandi hanya boleh diganti untuk akun yang memegang fitur INTI bidang ini.
+        const inti = getCorePermissionKeys(req.user, req.modulAkunDesa);
+        if (!(target.desa_user_permissions || []).some((p) => inti.includes(p.permission_key))) {
+          return res.status(403).json({ success: false, message: 'Akun ini tidak memegang fitur bidang Anda' });
+        }
         const password = String(req.body.password);
         if (password.length < MIN_PASSWORD_LENGTH) {
           return badRequest(res, `Password minimal ${MIN_PASSWORD_LENGTH} karakter`);

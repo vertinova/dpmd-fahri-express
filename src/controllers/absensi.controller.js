@@ -2630,6 +2630,113 @@ const absensiController = {
   },
 
   /**
+   * Admin perangkat desa: semua desa di satu kecamatan beserta titik kantornya.
+   * GET /api/absensi-perangkat/admin/lokasi-desa?kecamatan_id=
+   */
+  async getLokasiDesa(req, res) {
+    try {
+      const { kecamatan_id } = req.query;
+      if (!kecamatan_id || !/^\d+$/.test(String(kecamatan_id))) {
+        return res.status(400).json({ success: false, message: 'kecamatan_id wajib' });
+      }
+
+      const desas = await prisma.desas.findMany({
+        where: { kecamatan_id: BigInt(kecamatan_id) },
+        select: {
+          id: true,
+          nama: true,
+          status_pemerintahan: true,
+          profil_desas: { select: { latitude: true, longitude: true, updated_at: true } },
+          _count: { select: { aparatur_desa: { where: FILTER_APARATUR_PRESENSI } } },
+        },
+        orderBy: { nama: 'asc' },
+      });
+
+      const angka = v => (v === null || v === undefined ? null : Number(v));
+      const data = desas.map(d => ({
+        desa_id: d.id,
+        nama: d.nama,
+        status_pemerintahan: d.status_pemerintahan,
+        latitude: angka(d.profil_desas?.latitude),
+        longitude: angka(d.profil_desas?.longitude),
+        diperbarui: d.profil_desas?.updated_at ?? null,
+        jumlah_perangkat: d._count.aparatur_desa,
+      }));
+
+      return res.json({ success: true, data });
+    } catch (error) {
+      console.error('[Absensi] Lokasi desa error:', error);
+      return res.status(500).json({ success: false, message: 'Gagal mengambil lokasi desa', error: error.message });
+    }
+  },
+
+  /**
+   * Admin perangkat desa: atur titik kantor desa (profil_desas).
+   * PUT /api/absensi-perangkat/admin/lokasi-desa/:desaId  body {latitude, longitude}
+   */
+  async setLokasiDesa(req, res) {
+    try {
+      const { desaId } = req.params;
+      if (!/^\d+$/.test(String(desaId))) {
+        return res.status(400).json({ success: false, message: 'desaId tidak valid' });
+      }
+      const lat = Number(req.body?.latitude);
+      const lng = Number(req.body?.longitude);
+      if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
+        return res.status(400).json({ success: false, message: 'Koordinat tidak valid' });
+      }
+      // Kewarasan: titik harus di sekitar Kabupaten Bogor
+      if (lat < -7.0 || lat > -6.0 || lng < 106.3 || lng > 107.3) {
+        return res.status(400).json({ success: false, message: 'Titik di luar wilayah Kabupaten Bogor' });
+      }
+
+      const id = BigInt(desaId);
+      const desa = await prisma.desas.findUnique({ where: { id }, select: { id: true, nama: true } });
+      if (!desa) {
+        return res.status(404).json({ success: false, message: 'Desa tidak ditemukan' });
+      }
+
+      const latitude = Number(lat.toFixed(7));
+      const longitude = Number(lng.toFixed(7));
+      const lama = await prisma.profil_desas.findUnique({
+        where: { desa_id: id },
+        select: { latitude: true, longitude: true },
+      });
+      await prisma.profil_desas.upsert({
+        where: { desa_id: id },
+        update: { latitude, longitude, updated_at: new Date() },
+        create: { desa_id: id, latitude, longitude, created_at: new Date(), updated_at: new Date() },
+      });
+
+      const ActivityLogger = require('../utils/activityLogger');
+      ActivityLogger.log({
+        userId: BigInt(String(req.user.id)),
+        userName: req.user.name,
+        userRole: req.user.role,
+        module: 'absensi_perangkat',
+        action: 'update',
+        entityType: 'profil_desas',
+        entityId: desa.id,
+        entityName: desa.nama,
+        description: `${req.user.name} mengatur titik kantor desa ${desa.nama}`,
+        oldValue: lama ? { latitude: lama.latitude === null ? null : Number(lama.latitude), longitude: lama.longitude === null ? null : Number(lama.longitude) } : null,
+        newValue: { latitude, longitude },
+        ipAddress: ActivityLogger.getIpFromRequest(req),
+        userAgent: ActivityLogger.getUserAgentFromRequest(req),
+      }).catch(() => {});
+
+      return res.json({
+        success: true,
+        message: 'Titik kantor desa disimpan',
+        data: { desa_id: desa.id, latitude, longitude },
+      });
+    } catch (error) {
+      console.error('[Absensi] Set lokasi desa error:', error);
+      return res.status(500).json({ success: false, message: 'Gagal menyimpan titik kantor desa', error: error.message });
+    }
+  },
+
+  /**
    * Admin perangkat desa: kembalikan sandi ke default dan lepas ikatan HP.
    * POST /api/absensi-perangkat/admin/reset-akun/:userId
    */
