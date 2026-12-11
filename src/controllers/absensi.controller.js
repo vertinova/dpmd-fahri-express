@@ -2646,6 +2646,23 @@ const absensiController = {
         return res.status(404).json({ success: false, message: 'Data absensi tidak ditemukan' });
       }
 
+      const JAM = /^([01]\d|2[0-3]):[0-5]\d$/;
+      if ([jam_masuk, jam_keluar].some((j) => j && !JAM.test(j))) {
+        return res.status(400).json({ success: false, message: 'Format jam harus JJ:MM, misalnya 07:30' });
+      }
+      if (req.hanyaJam) {
+        // Bidang Pemdes: hanya mengoreksi jam presensi yang sudah diisi perangkat desa.
+        if ([status, keterangan, tujuan_dinas].some((v) => v !== undefined)) {
+          return res.status(403).json({ success: false, message: 'Bidang Pemdes hanya dapat mengubah jam masuk dan jam pulang' });
+        }
+        if (!existing.jam_masuk) {
+          return res.status(400).json({ success: false, message: 'Presensi ini belum punya jam masuk (izin, sakit, cuti, atau alfa)' });
+        }
+        if (jam_masuk !== undefined && !jam_masuk) {
+          return res.status(400).json({ success: false, message: 'Jam masuk tidak boleh dikosongkan' });
+        }
+      }
+
       const updateData = { updated_at: new Date() };
       if (status !== undefined) updateData.status = status;
       if (keterangan !== undefined) updateData.keterangan = keterangan || null;
@@ -2657,6 +2674,14 @@ const absensiController = {
       if (jam_keluar !== undefined) {
         updateData.jam_keluar = jam_keluar ? new Date(`1970-01-01T${jam_keluar}:00+07:00`) : null;
       }
+      const masuk = updateData.jam_masuk !== undefined ? updateData.jam_masuk : existing.jam_masuk;
+      const keluar = updateData.jam_keluar !== undefined ? updateData.jam_keluar : existing.jam_keluar;
+      // kolom Time: bandingkan menit-dalam-hari WIB, bukan Date (jam < 07.00 WIB jatuh ke hari UTC sebelumnya).
+      // Shift keamanan pulang keesokan pagi, jadi jam pulangnya memang lebih kecil.
+      const menitWib = (d) => (new Date(d).getUTCHours() * 60 + new Date(d).getUTCMinutes() + 420) % 1440;
+      if (masuk && keluar && !existing.keluar_hari_berikutnya && menitWib(keluar) <= menitWib(masuk)) {
+        return res.status(400).json({ success: false, message: 'Jam pulang harus setelah jam masuk' });
+      }
 
       const result = await prisma.absensi_pegawai.update({
         where: { id: absensiId },
@@ -2667,6 +2692,26 @@ const absensiController = {
           }
         }
       });
+
+      const jamWib = (d) => (d ? new Date(d).toLocaleTimeString('en-GB', { timeZone: 'Asia/Jakarta', hour: '2-digit', minute: '2-digit' }) : null);
+      const nama = result.user?.pegawai?.nama_pegawai || result.user?.name || '-';
+      const tanggal = new Date(existing.tanggal).toISOString().slice(0, 10);
+      const ActivityLogger = require('../utils/activityLogger');
+      ActivityLogger.log({
+        userId: BigInt(String(req.user.id)),
+        userName: req.user.name,
+        userRole: req.user.role,
+        module: adalahPerangkat(req) ? 'absensi_perangkat' : 'absensi',
+        action: 'update',
+        entityType: 'absensi_pegawai',
+        entityId: existing.id,
+        entityName: `${nama} ${tanggal}`,
+        description: `${req.user.name} mengubah presensi ${nama} tanggal ${tanggal}: masuk ${jamWib(existing.jam_masuk) || '-'} → ${jamWib(result.jam_masuk) || '-'}, pulang ${jamWib(existing.jam_keluar) || '-'} → ${jamWib(result.jam_keluar) || '-'}`,
+        oldValue: { status: existing.status, jam_masuk: jamWib(existing.jam_masuk), jam_keluar: jamWib(existing.jam_keluar) },
+        newValue: { status: result.status, jam_masuk: jamWib(result.jam_masuk), jam_keluar: jamWib(result.jam_keluar) },
+        ipAddress: ActivityLogger.getIpFromRequest(req),
+        userAgent: ActivityLogger.getUserAgentFromRequest(req),
+      }).catch(() => {});
 
       return res.json({ success: true, message: 'Data absensi berhasil diupdate', data: result });
     } catch (error) {

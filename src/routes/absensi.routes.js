@@ -113,7 +113,12 @@ router.put('/admin/gaya-foto', auth, checkAbsensiAdmin, requireSuperadmin, absen
 }
 router.put('/admin/set-device/:userId', auth, checkAbsensiAdmin, absensiController.adminSetDevice);
 router.post('/admin/manual', auth, checkAbsensiAdmin, absensiController.adminCreateAbsensi);
-router.put('/admin/:id', auth, checkAbsensiAdmin, requireSuperadmin, absensiController.adminUpdateAbsensi);
+// Perangkat desa: Bidang Pemdes boleh mengoreksi jam masuk/pulang (req.hanyaJam); ubah lain tetap superadmin.
+// Operator desa tidak sampai ke sini: rute ini tidak ada di RUTE_OPERATOR_DESA_TULIS.
+const ubahAbsensi = perangkat
+  ? (req, res, next) => { if (req.user.role !== 'superadmin') req.hanyaJam = true; next(); }
+  : requireSuperadmin;
+router.put('/admin/:id', auth, checkAbsensiAdmin, ubahAbsensi, absensiController.adminUpdateAbsensi);
 router.delete('/admin/:id', auth, checkAbsensiAdmin, requireSuperadmin, absensiController.adminDeleteAbsensi);
 router.get('/admin/success-messages', auth, checkAbsensiAdmin, absensiController.getAdminSuccessMessages);
 router.put('/admin/success-messages/:type', auth, checkAbsensiAdmin, absensiController.updateSuccessMessage);
