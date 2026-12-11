@@ -1237,21 +1237,19 @@ class UserController {
       let desaCount = 0;
       let kelurahanCount = 0;
 
+      // satu query untuk semua desa, bukan satu query per akun (dashboard memanggil ini berkala)
+      const idDesa = [...new Set(usersWithDesa.map((u) => u.desa_id).filter(Boolean))];
+      const statusDesa = new Map(
+        (await prisma.desas.findMany({
+          where: { id: { in: idDesa } },
+          select: { id: true, status_pemerintahan: true }
+        })).map((d) => [String(d.id), d.status_pemerintahan])
+      );
+
       for (const user of usersWithDesa) {
-        if (user.desa_id) {
-          const desa = await prisma.desas.findUnique({
-            where: { id: user.desa_id },
-            select: { status_pemerintahan: true }
-          });
-          
-          if (desa) {
-            if (desa.status_pemerintahan === 'desa') {
-              desaCount++;
-            } else if (desa.status_pemerintahan === 'kelurahan') {
-              kelurahanCount++;
-            }
-          }
-        }
+        const status = user.desa_id ? statusDesa.get(String(user.desa_id)) : null;
+        if (status === 'desa') desaCount++;
+        else if (status === 'kelurahan') kelurahanCount++;
       }
 
       // Calculate total pegawai DPMD (only 5 valid roles)
