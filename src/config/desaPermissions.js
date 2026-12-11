@@ -55,6 +55,11 @@ const DESA_PERMISSIONS = [
     description: 'Perdes payung kerja sama, kerja sama antardesa, dan dengan pihak ketiga.',
   },
   {
+    key: 'asta-desa',
+    label: 'Asta Desa',
+    description: 'Melihat hasil olahan kuesioner Asta Desa di desanya.',
+  },
+  {
     key: 'pesan',
     label: 'Pesan',
     description: 'Percakapan dengan DPMD, kecamatan, dan dinas terkait.',
@@ -77,11 +82,13 @@ const sanitizePermissionKeys = (input) => {
 /**
  * Izin yang otomatis ikut dimiliki pemegang izin lain. Operator Aparatur Desa
  * yang mengatur titik kantor desa (Profil Desa) untuk presensi perangkat desa,
- * jadi izin itu tidak perlu dicentang terpisah oleh Admin Desa. Hanya berlaku
+ * jadi izin itu tidak perlu dicentang terpisah oleh Admin Desa. Hasil Asta Desa
+ * ikut terbuka untuk keduanya karena isinya gambaran desa itu sendiri. Hanya berlaku
  * saat izin DIBACA; baris desa_user_permissions tetap apa adanya.
  */
 const IZIN_TURUNAN = {
-  'aparatur-desa': ['profil-desa'],
+  'profil-desa': ['asta-desa'],
+  'aparatur-desa': ['profil-desa', 'asta-desa'],
 };
 
 /** Lengkapi daftar izin tersimpan dengan izin turunannya, tanpa duplikat. */

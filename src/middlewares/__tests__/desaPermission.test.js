@@ -7,7 +7,7 @@
 jest.mock('../../config/prisma', () => ({
   desa_user_permissions: {
     findMany: jest.fn(async ({ where }) => {
-      const izin = { 1: ['produk-hukum'], 2: ['kelembagaan'], 3: ['bankeu'], 4: ['aparatur-desa'] };
+      const izin = { 1: ['produk-hukum'], 2: ['kelembagaan'], 3: ['bankeu'], 4: ['aparatur-desa'], 5: ['profil-desa'] };
       return (izin[String(where.user_id)] || []).map((permission_key) => ({ permission_key }));
     }),
   },
@@ -52,5 +52,12 @@ describe('requireDesaPermission', () => {
   test('operator Aparatur Desa otomatis boleh mengelola Profil Desa', async () => {
     expect(await jalankan('POST', 4, undefined, 'desa', 'profil-desa')).toBe('lolos');
     expect(await jalankan('POST', 3, undefined, 'desa', 'profil-desa')).toBe(403);
+  });
+
+  test('hasil Asta Desa terbuka untuk operator Aparatur/Profil Desa saja', async () => {
+    expect(await jalankan('GET', 4, undefined, 'desa', 'asta-desa')).toBe('lolos');
+    expect(await jalankan('GET', 5, undefined, 'desa', 'asta-desa')).toBe('lolos');
+    expect(await jalankan('GET', 3, undefined, 'desa', 'asta-desa')).toBe(403);
+    expect(await jalankan('GET', 4, undefined, 'admin_desa', 'asta-desa')).toBe(403);
   });
 });

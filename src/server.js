@@ -528,6 +528,7 @@ app.use('/api/cron', require('./routes/cron.routes'));
 app.use('/api/desa/bumdes', bumdesRoutes);
 // Kerja Sama Desa — sisi desa (input) dan sisi DPMD/SPKED (pantau, hanya baca)
 app.use('/api/desa/kerjasama', require('./routes/kerjasamaDesa.routes'));
+app.use('/api/desa/asta-desa', require('./routes/astadesaDesa.routes')); // Hasil kuesioner Asta Desa milik desa itu sendiri (agregat)
 app.use('/api/dpmd/kerjasama-desa', require('./routes/dpmdKerjasamaDesa.routes'));
 // Agregat ikhtisar bidang SPKED (grafik BUM Desa & Bankeu)
 app.use('/api/spked/ikhtisar', require('./routes/spkedIkhtisar.routes'));

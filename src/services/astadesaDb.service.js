@@ -168,10 +168,10 @@ const EKS_KEC = (x) =>
   `lower(regexp_replace(regexp_replace((coalesce(${x}, ''))::text, '^\\s*(kec\\.|kecamatan\\s)\\s*', '', 'i'), '[^a-zA-Z0-9]', '', 'g'))`;
 const EKS_DESA = (x) =>
   `lower(regexp_replace(regexp_replace(regexp_replace(regexp_replace(regexp_replace(regexp_replace((coalesce(${x}, ''))::text, '^\\s*(ds\\.|desa\\s|kel\\.|kelurahan\\s)\\s*', '', 'i'), '\\s+satu\\s*$', 'i', 'i'), '\\s+dua\\s*$', 'ii', 'i'), '\\s*1\\s*$', 'i', 'i'), '\\s*2\\s*$', 'ii', 'i'), '[^a-zA-Z0-9]', '', 'g'))`;
-const SARING_DESA = (alias) =>
-  `${EKS_KEC(`${alias}.kecamatan`)} = ${EKS_KEC('$1::varchar')}
-   and ${EKS_DESA(`${alias}.desa`)} = ${EKS_DESA('$2::varchar')}
-   and lower(trim(${alias}.kecamatan)) = lower(trim($1)) and lower(trim(${alias}.desa)) = lower(trim($2))
+const SARING_DESA = (alias, kec = '$1', desa = '$2') =>
+  `${EKS_KEC(`${alias}.kecamatan`)} = ${EKS_KEC(`${kec}::varchar`)}
+   and ${EKS_DESA(`${alias}.desa`)} = ${EKS_DESA(`${desa}::varchar`)}
+   and lower(trim(${alias}.kecamatan)) = lower(trim(${kec})) and lower(trim(${alias}.desa)) = lower(trim(${desa}))
    and ${alias}.deleted_at is null`;
 
 /** Anggota keluarga satu desa (untuk daftar nama). Tanpa NIK/alamat. */
@@ -196,6 +196,34 @@ const keluargaDesa = async (kecamatan, desa, kolom = null) => {
   const r = await kueri(
     `select s.id::text id, s.kk_nama${ekstra} from sensuses s where ${SARING_DESA('s')}`,
     [kecamatan, desa]
+  );
+  return r.rows;
+};
+
+/**
+ * Satu halaman keluarga milik satu desa, untuk daftar berbintang operator desa.
+ * `ejaan` = [[kecamatan, desa], …] seperti tertulis di ASTA DESA. NIK-nya dari
+ * view `dpmd_nik_samar` (docs/astadesa-view-nik-samar.sql): nomor utuh tidak
+ * pernah keluar dari database ASTA DESA. Tanpa view itu, `nik` berisi null.
+ */
+const halamanKeluargaDesa = async (ejaan, batas, lewati) => {
+  const kolom = await daftarKolomSensus();
+  const opsional = ['tanggal_pendataan', 'status']
+    .map((k) => (kolom.has(k) ? `s.${k}::text ${k}` : `null ${k}`))
+    .join(', ');
+  // has_table_privilege galat bila view-nya tidak ada; to_regclass menjawab null.
+  const ada = await kueri(
+    `select coalesce(has_table_privilege(to_regclass('public.dpmd_nik_samar'), 'select'), false) boleh`
+  );
+  const nik = ada.rows[0].boleh;
+  const saring = ejaan.map((_, i) => `(${SARING_DESA('s', `$${2 * i + 1}`, `$${2 * i + 2}`)})`).join(' or ');
+  const n = ejaan.length * 2;
+  const r = await kueri(
+    `select s.kk_nama, ${nik ? 'v.nik' : 'null nik'}, ${opsional}
+       from sensuses s ${nik ? 'left join dpmd_nik_samar v on v.id = s.id' : ''}
+      where ${saring}
+      order by s.id desc limit $${n + 1} offset $${n + 2}`,
+    [...ejaan.flat(), batas, lewati]
   );
   return r.rows;
 };
@@ -271,6 +299,7 @@ module.exports = {
   susuriKeluarga,
   anggotaDesa,
   keluargaDesa,
+  halamanKeluargaDesa,
   kuesionerBaru,
   petugasDesa
 };

@@ -45,7 +45,7 @@ describe('saringOrang', () => {
 });
 
 describe('susunDaftarNama', () => {
-  const susun = (filter, extra = {}) => susunDaftarNama({ sumber: orang, kkPerId, filter, halaman: 1, ...extra });
+  const susun = (filter, extra = {}) => susunDaftarNama({ sumber: orang, kkPerId, filter, halaman: 1, utuh: true, ...extra });
 
   test('nama kosong -> tampil memakai nama KK; keterangan memuat hubungan', () => {
     const i = itemAnggota(orang[2], 'Budi Santoso');
@@ -70,9 +70,19 @@ describe('susunDaftarNama', () => {
     );
   });
 
+  test('selain super admin: nama berbintang di semua kolom, pencarian tetap jalan', () => {
+    const h = susun({ tipe: 'anggota' }, { utuh: false, q: 'siti' });
+    expect(h.total).toBe(1);
+    expect(h.items[0].tampil).toBe('S*****');
+    expect(h.items[0].keterangan).toMatch(/keluarga B\*{5} \*a\*{3}$/);
+    expect(JSON.stringify(susun({ tipe: 'anggota' }, { utuh: undefined }))).not.toMatch(/Budi|Siti|Agus|Wati|Santoso/);
+    const kk = susunDaftarNama({ sumber: [{ id: 2, kk_nama: 'Zed Ali' }], kkPerId, filter: { tipe: 'keluarga' }, halaman: 1 });
+    expect(kk.items[0]).toMatchObject({ tampil: 'Z***** *l***', kk_nama: 'Z***** *l***', sensus_id: '2' });
+  });
+
   test('paginasi 50 per halaman', () => {
     const banyak = Array.from({ length: 120 }, (_, i) => o(`N${String(i).padStart(3, '0')}`, '1', 'Anak', 'L', 10));
-    const h2 = susunDaftarNama({ sumber: banyak, kkPerId, filter: { tipe: 'anggota' }, halaman: 3 });
+    const h2 = susunDaftarNama({ sumber: banyak, kkPerId, filter: { tipe: 'anggota' }, halaman: 3, utuh: true });
     expect(h2.total).toBe(120);
     expect(h2.per_halaman).toBe(50);
     expect(h2.items).toHaveLength(20);
@@ -84,7 +94,8 @@ describe('susunDaftarNama', () => {
       sumber: [{ id: 2, kk_nama: 'Zed' }, { id: 1, kk_nama: 'Ani' }, { id: 3, kk_nama: null }],
       kkPerId,
       filter: { tipe: 'keluarga' },
-      halaman: 1
+      halaman: 1,
+      utuh: true
     });
     expect(h.items.map((i) => i.tampil)).toEqual(['Ani', 'Zed', 'Kepala keluarga tanpa nama']);
     expect(h.items[0].keterangan).toBe('Kepala keluarga');

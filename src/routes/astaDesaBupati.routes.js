@@ -32,6 +32,7 @@ const rateLimit = require('express-rate-limit');
 const controller = require('../controllers/astadesa.controller');
 const asta = require('../services/astadesa.service');
 const { buatPenjagaApiKey } = require('../utils/apiKey');
+const { penyamarRespons } = require('../utils/samarkanIdentitas');
 
 const ENV_KUNCI = 'ASTADESA_BUPATI_API_KEY';
 
@@ -52,76 +53,6 @@ const wajibTersambung = (req, res, next) => {
     message: 'Sambungan ke sumber data ASTA DESA belum disetel di server DPMD. '
       + 'Angka tidak dikirim agar tidak terbaca sebagai nol yang sebenarnya.',
   });
-};
-
-/* ─────────────────────────── Penyamaran identitas ─────────────────────────── */
-
-/**
- * Kunci apa pun yang memuat nomor identitas. Dicocokkan dengan pola, bukan
- * daftar tetap: tabel `sensuses` di ASTA DESA punya ±104 kolom yang tidak
- * terdokumentasi, dan daftar tetap akan diam-diam melewatkan kolom identitas
- * baru begitu mereka menambah pertanyaan kuesioner.
- */
-const POLA_NOMOR_IDENTITAS = /(^|_)(nik|no_kk|nomor_kk|kk_nik|kk_no_kk)$/i;
-
-/** 6 digit pertama, sisanya bintang — sama dengan penyamaran di ASTA DESA. */
-const samarkan = (v) => {
-  const s = v === null || v === undefined ? null : String(v).trim();
-  return s ? `${s.slice(0, 6)}**********` : null;
-};
-
-/**
- * Samarkan setiap nomor identitas di dalam struktur respons, sedalam apa pun.
- *
- * Dikerjakan di sini, pada respons yang sudah jadi, BUKAN dengan mempercayai
- * penyamaran di hulu. `normalSensus` di controller meneruskan `kk_nik` apa
- * adanya karena di dalam DPMD memang NIK utuh yang dibutuhkan, dan penyamaran
- * di sisi ASTA DESA bisa dicabut kapan pun tanpa memberi tahu kita. Dua-duanya
- * berarti NIK utuh akan ikut keluar tanpa ada satu pun galat yang muncul —
- * kebocoran yang tidak berbunyi.
- */
-const samarkanDalam = (nilai, kedalaman = 0) => {
-  if (kedalaman > 12 || nilai === null || typeof nilai !== 'object') return nilai;
-
-  // SALIN SAAT BERUBAH, jangan menimpa di tempat. Sebagian isi respons adalah
-  // rekap yang disimpan bersama dan dipakai juga oleh jalur internal (lihat
-  // `dariTurunan` di controller). Menimpanya di sini berarti satu panggilan dari
-  // luar diam-diam menyamarkan data milik semua pemakai lain. Bagian yang tidak
-  // memuat nomor identitas tetap dikembalikan apa adanya, tanpa disalin.
-  if (Array.isArray(nilai)) {
-    let salinan = null;
-    for (let i = 0; i < nilai.length; i += 1) {
-      const baru = samarkanDalam(nilai[i], kedalaman + 1);
-      if (baru === nilai[i]) continue;
-      if (!salinan) salinan = nilai.slice();
-      salinan[i] = baru;
-    }
-    return salinan || nilai;
-  }
-
-  let salinan = null;
-  for (const kunci of Object.keys(nilai)) {
-    const baru = POLA_NOMOR_IDENTITAS.test(kunci)
-      ? samarkan(nilai[kunci])
-      : samarkanDalam(nilai[kunci], kedalaman + 1);
-    if (baru === nilai[kunci]) continue;
-    if (!salinan) salinan = { ...nilai };
-    salinan[kunci] = baru;
-  }
-  return salinan || nilai;
-};
-
-/**
- * Bungkus res.json supaya setiap respons di bawah rute ini melewati penyamaran.
- * Dipasang sebagai middleware, bukan dipanggil di tiap handler: handler-nya
- * milik controller internal yang tidak boleh tahu ia sedang dipakai dari luar,
- * dan "jangan lupa panggil samarkan()" adalah syarat yang pasti terlupa saat
- * endpoint baru ditambahkan di bawah.
- */
-const penyamarRespons = (req, res, next) => {
-  const asli = res.json.bind(res);
-  res.json = (body) => asli(samarkanDalam(body));
-  next();
 };
 
 /* ────────────────────────────── Pagar pengaman ────────────────────────────── */

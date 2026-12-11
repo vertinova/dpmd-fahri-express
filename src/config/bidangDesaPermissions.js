@@ -73,6 +73,7 @@ const PERMISSION_PER_BIDANG = {
  */
 const PERMISSION_PENDUKUNG_PER_BIDANG = {
   5: ['produk-hukum'],
+  6: ['asta-desa'],
 };
 
 /**

@@ -20,6 +20,7 @@ const zlib = require('zlib');
 
 const asta = require('../services/astadesa.service');
 const asdb = require('../services/astadesaDb.service');
+const { lihatUtuh, samarkanKeluarga, samarkanNama, samarkanNik } = require('../utils/samarkanIdentitas');
 const ActivityLogger = require('../utils/activityLogger');
 
 const gzip = promisify(zlib.gzip);
@@ -440,6 +441,20 @@ const jalankan = (handler) => async (req, res) => {
 // Akun dinas pelihat (req.astaDesaLihatSaja) selalu dilayani dari cache.
 const paksa = (req) =>
   !req.astaDesaLihatSaja && (req.query.force === '1' || req.query.force === 'true');
+
+/** Catat siapa membuka/mengunduh data ASTA DESA (kewajiban rekam pemrosesan, UU 27/2022 Pasal 31). */
+const catatAktivitas = (req, isi) => {
+  if (!req.user) return;
+  ActivityLogger.log({
+    userId: BigInt(String(req.user.id)),
+    userName: req.user.name,
+    userRole: req.user.role,
+    module: 'asta_desa',
+    ipAddress: ActivityLogger.getIpFromRequest(req),
+    userAgent: ActivityLogger.getUserAgentFromRequest(req),
+    ...isi
+  }).catch(() => {});
+};
 
 /**
  * Berapa halaman paling banyak ditarik saat menyusul baris terbaru.
@@ -1185,7 +1200,8 @@ exports.getSensusDetail = jalankan(async (req, res) => {
   // yang sudah tersimpan untuk Peta Sebaran, jadi dipinjam dari sana.
   const lengkap = fotoRumahPertama(sensus) ? sensus : await denganFotoTersimpan(sensus, req.params.id);
 
-  res.json({ success: true, data: { sensus: lengkap, anggotas, petugas } });
+  const keluarga = { sensus: lengkap, anggotas };
+  res.json({ success: true, data: { ...(lihatUtuh(req) ? keluarga : samarkanKeluarga(keluarga)), petugas } });
 });
 
 /**
@@ -2332,6 +2348,13 @@ const itemKeluarga = (k) => ({
   sensus_id: k.id === null || k.id === undefined ? null : String(k.id)
 });
 
+const samarkanItem = (i, tipe) => {
+  const kkNama = samarkanNama(i.kk_nama);
+  return tipe === 'keluarga'
+    ? itemKeluarga({ id: i.sensus_id, kk_nama: kkNama })
+    : itemAnggota({ n: samarkanNama(i.nama), h: i.hubungan, j: i.jk, u: i.usia, s: i.sensus_id }, kkNama);
+};
+
 /** Urut: nama KK (kosong di akhir), kepala keluarga dulu, lalu nama. */
 const bandingItem = (a, b) => {
   if (!a.kk_nama !== !b.kk_nama) return a.kk_nama ? -1 : 1;
@@ -2347,9 +2370,10 @@ const bandingItem = (a, b) => {
 /**
  * Susun satu halaman daftar nama. `sumber` = tuple anggota (tipe selain
  * keluarga) atau baris keluarga {id, kk_nama} (tipe keluarga), `kkPerId` = Map
- * id keluarga -> nama KK. `q` mencari di nama ATAU nama KK.
+ * id keluarga -> nama KK. `q` mencari di nama ATAU nama KK. Nama berbintang
+ * kecuali `utuh`; pencarian dan urutannya tetap memakai nama asli.
  */
-const susunDaftarNama = ({ sumber, kkPerId, filter, q, halaman }) => {
+const susunDaftarNama = ({ sumber, kkPerId, filter, q, halaman, utuh = false }) => {
   let items =
     filter.tipe === 'keluarga'
       ? sumber.map(itemKeluarga)
@@ -2362,7 +2386,9 @@ const susunDaftarNama = ({ sumber, kkPerId, filter, q, halaman }) => {
     total: items.length,
     halaman: hal,
     per_halaman: PER_HALAMAN_NAMA,
-    items: items.slice((hal - 1) * PER_HALAMAN_NAMA, hal * PER_HALAMAN_NAMA)
+    items: items
+      .slice((hal - 1) * PER_HALAMAN_NAMA, hal * PER_HALAMAN_NAMA)
+      .map((i) => (utuh ? i : samarkanItem(i, filter.tipe)))
   };
 };
 
@@ -2432,23 +2458,18 @@ exports.getDemografiNama = jalankan(async (req, res) => {
     if (!nilaiKolom || nilaiKolom.length > 200) return tolak('Nilai wajib diisi (maksimal 200 karakter).');
   }
   const halaman = Math.max(1, parseInt(req.query.halaman, 10) || 1);
+  const utuh = lihatUtuh(req);
 
   const catat = () => {
     if (halaman !== 1 || !req.user) return;
     const nama = req.user.name || 'Pengguna';
     const rincian = tipe === 'kolom' ? `kolom/${kunciKolom}: ${nilaiKolom}` : `${tipe}${dim ? '/' + dim : ''}${label ? ': ' + label : ''}`;
-    ActivityLogger.log({
-      userId: BigInt(String(req.user.id)),
-      userName: req.user.name,
-      userRole: req.user.role,
-      module: 'asta_desa',
+    catatAktivitas(req, {
       action: 'lihat_nama',
       entityType: 'demografi',
       entityName: `${desa}, ${kecamatan}`,
-      description: `${nama} melihat daftar nama (${rincian}) di Desa ${desa}, Kec. ${kecamatan}`,
-      ipAddress: ActivityLogger.getIpFromRequest(req),
-      userAgent: ActivityLogger.getUserAgentFromRequest(req)
-    }).catch(() => {});
+      description: `${nama} melihat daftar nama (${rincian}) di Desa ${desa}, Kec. ${kecamatan}`
+    });
   };
 
   // Jalur database: seluruh warga desa itu, saat ini juga — bukan dari potret
@@ -2464,7 +2485,8 @@ exports.getDemografiNama = jalankan(async (req, res) => {
           kkPerId: new Map(),
           filter: { tipe: 'keluarga' },
           q,
-          halaman
+          halaman,
+          utuh
         });
       } else {
         const kkPerId = new Map();
@@ -2472,7 +2494,7 @@ exports.getDemografiNama = jalankan(async (req, res) => {
           kkPerId.set(a.sensus_id, a.kk_nama || null);
           return tupleOrang(a, bacaAnggota(a), a.sensus_id);
         });
-        hasil = susunDaftarNama({ sumber: orang, kkPerId, filter: { tipe, dim, label, kelompok, sisi }, q, halaman });
+        hasil = susunDaftarNama({ sumber: orang, kkPerId, filter: { tipe, dim, label, kelompok, sisi }, q, halaman, utuh });
       }
       catat();
       return res.json({ success: true, data: { ...hasil, siap: true, disusun_pada: new Date().toISOString(), sumber: 'database' } });
@@ -2522,7 +2544,7 @@ exports.getDemografiNama = jalankan(async (req, res) => {
     });
   }
 
-  const hasil = susunDaftarNama({ sumber, kkPerId: kel.kkPerId, filter: { tipe, dim, label, kelompok, sisi }, q, halaman });
+  const hasil = susunDaftarNama({ sumber, kkPerId: kel.kkPerId, filter: { tipe, dim, label, kelompok, sisi }, q, halaman, utuh });
   catat();
   res.json({ success: true, data: { ...hasil, siap: true, disusun_pada: semua.disusun_pada || null } });
 });
@@ -2537,7 +2559,207 @@ const cocokNilaiKolom = (mentah, nilai) => {
 };
 
 // Hanya untuk uji: fungsi murni di atas.
-exports.__uji = { rekapBaris, saringOrang, susunDaftarNama, itemAnggota, cocokNilaiKolom, susunDemografiDb, jkDari };
+// ── Hasil kuesioner untuk operator desa ─────────────────────────────────────
+
+/** Di bawah ini sebuah hitungan bisa menunjuk orangnya, jadi angkanya tidak dikirim. */
+const BATAS_ANGKA_KECIL = 5;
+
+/**
+ * Hitungan 1–4 menjadi null ("<5" di layar); labelnya tetap ada.
+ * shortcut: satu nilai yang ditutup masih bisa ditaksir dari totalnya; tambahkan
+ * penutupan sekunder bila data ini kelak dibuka ke luar desanya sendiri.
+ */
+const tutupAngkaKecil = (daftar) =>
+  daftar.map((x) => (x.total > 0 && x.total < BATAS_ANGKA_KECIL ? { ...x, total: null } : x));
+
+/** Satu kolom kuesioner untuk desa, atau null bila terlalu sedikit yang menjawab. */
+const kolomDesa = (k) => {
+  if (k.terisi < BATAS_ANGKA_KECIL) return null;
+  if (k.jenis === 'angka') {
+    // Terendah/tertinggi adalah nilai milik SATU keluarga, jadi tidak ikut.
+    return { ...k, statistik: { rata_rata: k.statistik.rata_rata, median: k.statistik.median } };
+  }
+  const nilai = tutupAngkaKecil(k.nilai);
+  if (!nilai.some((n) => n.total !== null)) return null;
+  // Penyebut kolom pilihan tunggal hanya dari jawaban yang ditampilkan; penyebut
+  // aslinya membuat angka yang ditutup terbaca lewat pengurangan.
+  const terisi = k.jenis === 'kategori' ? nilai.reduce((a, n) => a + (n.total || 0), 0) : k.terisi;
+  return { ...k, terisi, nilai };
+};
+
+/** Agregat satu desa. `cocok(kecamatan, desa)` menentukan kelompok miliknya. */
+const susunHasilDesa = (demografi, keluarga, cocok) => {
+  const grup = keluarga.daftarGrup.filter((g) => cocok(g.kecamatan, g.desa));
+  const totalKeluarga = grup.reduce((a, g) => a + g.n, 0);
+  if (totalKeluarga < BATAS_ANGKA_KECIL) return { total_keluarga: totalKeluarga, terlalu_sedikit: true };
+
+  const ember = [];
+  demografi.per_wilayah.forEach((e, kunci) => {
+    if (cocok(...kunci.split('\u0000'))) ember.push(e);
+  });
+  const { total, ...anggota } = bentukEmber(gabungEmber(ember));
+
+  return {
+    total_keluarga: totalKeluarga,
+    terlalu_sedikit: false,
+    anggota: {
+      ...anggota,
+      total_anggota: total,
+      per_pendidikan: tutupAngkaKecil(anggota.per_pendidikan),
+      per_pekerjaan: tutupAngkaKecil(anggota.per_pekerjaan),
+      per_hubungan: tutupAngkaKecil(anggota.per_hubungan),
+      per_disabilitas: tutupAngkaKecil(anggota.per_disabilitas)
+    },
+    kategori: susunKategori(gabungKolom(grup), keluarga.kolom)
+      .map((kat) => ({ ...kat, kolom: kat.kolom.map(kolomDesa).filter(Boolean) }))
+      .filter((kat) => kat.kolom.length)
+  };
+};
+
+/**
+ * Persentase se-kabupaten sebagai pembanding angka desa. Hanya persen dan
+ * rata-rata; dihitung sekali per potret data (lihat dariTurunan).
+ */
+const pembandingKabupaten = (demografi, keluarga) =>
+  dariTurunan(keluarga, 'pembanding-desa', demografi, () => {
+    const h = susunHasilDesa(demografi, keluarga, () => true);
+    if (h.terlalu_sedikit) return null;
+    const a = h.anggota;
+    const persen = (n, dari) => (dari > 0 ? Math.round((n / dari) * 1000) / 10 : 0);
+    const peta = (daftar, dari) =>
+      Object.fromEntries(
+        daftar.filter((x) => x.total !== null).map((x) => [x.label.toLowerCase(), persen(x.total, dari)])
+      );
+    return {
+      anggota_per_keluarga: Math.round((a.total_anggota / h.total_keluarga) * 10) / 10,
+      piramida: Object.fromEntries(
+        a.piramida.map((p) => [p.label, { L: persen(p.L, a.total_anggota), P: persen(p.P, a.total_anggota) }])
+      ),
+      sifat: Object.fromEntries(
+        ['per_jenis_kelamin', 'per_pendidikan', 'per_pekerjaan', 'per_hubungan', 'per_disabilitas'].map((k) => [
+          k,
+          peta(a[k], a.total_anggota)
+        ])
+      ),
+      kolom: Object.fromEntries(
+        h.kategori
+          .flatMap((kat) => kat.kolom)
+          .map((k) => [
+            k.kunci,
+            k.jenis === 'angka'
+              ? { jenis: k.jenis, ...k.statistik }
+              : { jenis: k.jenis, persen: peta(k.nilai, k.jenis === 'pilihan_ganda' ? h.total_keluarga : k.terisi) }
+          ])
+      )
+    };
+  });
+
+/** Desa milik akun yang login, atau null. Wilayah TIDAK PERNAH dari permintaan. */
+const desaAkun = async (req) => {
+  if (!req.user.desa_id) return null;
+  const milik = await require('../config/prisma').desas.findUnique({
+    where: { id: BigInt(req.user.desa_id) },
+    select: { nama: true, kecamatans: { select: { nama: true } } }
+  });
+  if (!milik) return null;
+  const { normWil } = require('../services/waAiAkun.service');
+  const desa = milik.nama;
+  const kecamatan = milik.kecamatans?.nama || '';
+  return {
+    desa,
+    kecamatan,
+    cocok: (k, d) => normWil(k) === normWil(kecamatan) && normWil(d) === normWil(desa)
+  };
+};
+
+/**
+ * GET /api/desa/asta-desa[?unduh=excel|pdf]
+ *
+ * Hasil kuesioner desa milik akun yang login. Wilayahnya TIDAK PERNAH dibaca
+ * dari permintaan. Hanya dari database ASTA DESA: jalur penyusuran API tidak
+ * dipakai supaya ratusan operator desa tidak ikut membebani server mereka.
+ */
+exports.getHasilDesa = jalankan(async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const milik = await desaAkun(req);
+  if (!milik) return res.status(403).json({ success: false, message: 'Akun ini belum tertaut ke desa mana pun.' });
+  if (!asdb.aktif()) {
+    return res.status(503).json({ success: false, message: 'Data Asta Desa belum tersambung ke server ini.' });
+  }
+
+  const demografi = demografiDb();
+  const keluarga = keluargaDb();
+  if (!demografi || !keluarga) return res.json({ success: true, data: { siap: false } });
+
+  const { desa, kecamatan, cocok } = milik;
+  const hasil = susunHasilDesa(demografi.nilai, keluarga.olahan, cocok);
+  if (!hasil.terlalu_sedikit) hasil.pembanding = pembandingKabupaten(demografi.nilai, keluarga.olahan);
+
+  if (['excel', 'pdf'].includes(req.query.unduh)) {
+    catatAktivitas(req, {
+      action: 'unduh_hasil_desa',
+      entityType: 'demografi',
+      entityName: `${desa}, ${kecamatan}`,
+      description: `${req.user.name || 'Operator desa'} mengunduh hasil kuesioner Desa ${desa}, Kec. ${kecamatan} (${req.query.unduh})`
+    });
+  }
+  res.json({ success: true, data: { siap: true, desa, kecamatan, ...hasil, disusun_pada: keluarga.disusun_pada } });
+});
+
+const KELUARGA_PER_HALAMAN = 20;
+
+/**
+ * GET /api/desa/asta-desa/keluarga?halaman=1
+ *
+ * Daftar keluarga desa sendiri dengan nama dan NIK berbintang. Sengaja TANPA
+ * pencarian nama/NIK (mencocokkan ke data asli akan membocorkan isinya) dan
+ * tanpa jawaban kuesioner per keluarga.
+ */
+exports.getKeluargaDesa = jalankan(async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const milik = await desaAkun(req);
+  if (!milik) return res.status(403).json({ success: false, message: 'Akun ini belum tertaut ke desa mana pun.' });
+  if (!asdb.aktif()) {
+    return res.status(503).json({ success: false, message: 'Data Asta Desa belum tersambung ke server ini.' });
+  }
+  const keluarga = keluargaDb();
+  if (!keluarga) return res.json({ success: true, data: { siap: false } });
+
+  const grup = keluarga.olahan.daftarGrup.filter((g) => milik.cocok(g.kecamatan, g.desa));
+  const total = grup.reduce((a, g) => a + g.n, 0);
+  const halamanAkhir = Math.max(1, Math.ceil(total / KELUARGA_PER_HALAMAN));
+  const halaman = Math.min(halamanAkhir, Math.max(1, parseInt(req.query.halaman, 10) || 1));
+  const baris = grup.length
+    ? await asdb.halamanKeluargaDesa(
+        grup.map((g) => [g.kecamatan, g.desa]),
+        KELUARGA_PER_HALAMAN,
+        (halaman - 1) * KELUARGA_PER_HALAMAN
+      )
+    : [];
+
+  res.json({
+    success: true,
+    data: {
+      siap: true,
+      total,
+      halaman,
+      halaman_akhir: halamanAkhir,
+      per_halaman: KELUARGA_PER_HALAMAN,
+      baris: baris.map((b) => ({
+        nama: samarkanNama(b.kk_nama),
+        nik_samar: samarkanNik(b.nik),
+        status: b.status,
+        tanggal: b.tanggal_pendataan
+      }))
+    }
+  });
+});
+
+exports.__uji = {
+  rekapBaris, saringOrang, susunDaftarNama, itemAnggota, cocokNilaiKolom, susunDemografiDb, jkDari,
+  susunHasilDesa, pembandingKabupaten, OLAH_KATEGORI,
+  bangunIndeksPeta: (x) => bangunIndeksPeta(x), isiPeta: (...x) => isiPeta(...x)
+};
 
 /**
  * GET /api/asta-desa/demografi/wilayah
@@ -2808,14 +3030,14 @@ exports.getDemografiWilayah = jalankan(async (req, res) => {
  * itu endpoint ini menolak bekerja selama potretnya belum selaras dengan
  * hitungan ASTA DESA saat ini (lihat `kesiapanSusur`).
  *
- * NIK DAN NOMOR KK DISAMARKAN KECUALI DIMINTA TEGAS (`lengkap=1`). Berkas
- * ekspor beredar lewat surel dan grup pesan, jauh dari halaman yang
- * melahirkannya; nomor utuh hanya ikut bila yang mengunduh memang memintanya.
+ * NIK DAN NOMOR KK DISAMARKAN KECUALI DIMINTA TEGAS (`lengkap=1`), dan hanya
+ * super admin yang boleh memintanya. Berkas ekspor beredar lewat surel dan grup
+ * pesan, jauh dari halaman yang melahirkannya. Tiap unduhan dicatat.
  */
 exports.getSensusEkspor = jalankan(async (req, res) => {
   const force = paksa(req);
   const abaikan = req.query.abaikan_kesegaran === '1';
-  const lengkap = req.query.lengkap === '1';
+  const lengkap = req.query.lengkap === '1' && lihatUtuh(req);
 
   const fKec = rapikan(req.query.kecamatan)?.toLowerCase() || null;
   const fDesa = rapikan(req.query.desa)?.toLowerCase() || null;
@@ -2882,8 +3104,8 @@ exports.getSensusEkspor = jalankan(async (req, res) => {
       petugas: r.petugas,
       tanggal: r.tanggal,
       kk_nama: r.kk_nama,
-      kk_nik: lengkap ? r.kk_nik : samarkanNomor(r.kk_nik),
-      kk_no_kk: lengkap ? r.kk_no_kk : samarkanNomor(r.kk_no_kk),
+      kk_nik: lengkap ? r.kk_nik : samarkanNik(r.kk_nik),
+      kk_no_kk: lengkap ? r.kk_no_kk : samarkanNik(r.kk_no_kk),
       jumlah_anggota: r.jumlah_anggota,
       lat: r.lat,
       lng: r.lng
@@ -2903,6 +3125,16 @@ exports.getSensusEkspor = jalankan(async (req, res) => {
     tambah(perStatus, r.status);
     const h = keHari(r.tanggal);
     if (h) tambah(perHari, h);
+  });
+
+  const wilayahEkspor =
+    [req.query.desa && `Desa ${req.query.desa}`, req.query.kecamatan && `Kec. ${req.query.kecamatan}`].filter(Boolean).join(', ') ||
+    'se-kabupaten';
+  catatAktivitas(req, {
+    action: 'ekspor_sensus',
+    entityType: 'sensus',
+    entityName: wilayahEkspor,
+    description: `${req.user?.name || 'Pengguna'} mengekspor ${terpakai.length} baris sensus (${wilayahEkspor})${lengkap ? ', NIK lengkap' : ''}`
   });
 
   res.json({
@@ -3164,7 +3396,7 @@ const bangunIndeksPeta = (semua) => {
  * (beberapa kilobyte) — bahan choropleth tingkat kabupaten. Dengan
  * `kecamatan`: titik kecamatan itu saja, ternormalisasi.
  */
-const isiPeta = (indeks, kecamatan) => {
+const isiPeta = (indeks, kecamatan, utuh) => {
   if (!kecamatan) {
     return {
       ...indeks.rekap,
@@ -3184,9 +3416,14 @@ const isiPeta = (indeks, kecamatan) => {
     kolom: KOLOM_TITIK,
     desa: kec ? kec.desa : [],
     petugas: kec ? kec.petugas : [],
-    titik: kec ? kec.titik : []
+    titik: !kec ? [] : utuh ? kec.titik : kec.titik.map(titikBerbintang)
   };
 };
+
+const I_NAMA = KOLOM_TITIK.indexOf('kk_nama');
+const I_NIK = KOLOM_TITIK.indexOf('nik');
+const titikBerbintang = (t) =>
+  t.map((v, i) => (i === I_NAMA ? samarkanNama(v) || '' : i === I_NIK ? samarkanNik(v) || '' : v));
 
 /**
  * Muatan peta disiapkan SEKALI per penyusuran, bukan sekali per permintaan.
@@ -3210,25 +3447,27 @@ const isiPeta = (indeks, kecamatan) => {
  */
 // { kunci, indeks, gz: Map(kunciWilayah kecamatan | '' -> Promise<Buffer>) }.
 // Indeks dibangun sekali per penyusuran; tiap kecamatan di-gzip saat pertama
-// diminta. Paling banyak 41 entri (rekap + 40 kecamatan): kecamatan yang tidak
-// dikenal tidak disimpan, jadi query acak tidak bisa membengkakkan memori.
+// diminta. Paling banyak 81 entri (rekap + 40 kecamatan, masing-masing utuh dan
+// berbintang): kecamatan yang tidak dikenal tidak disimpan, jadi query acak
+// tidak bisa membengkakkan memori.
 let muatanPeta = null;
 
-const muatanPetaUntuk = (semua, kunci, kecamatan) => {
+const muatanPetaUntuk = (semua, kunci, kecamatan, utuh) => {
   if (muatanPeta?.kunci !== kunci) muatanPeta = { kunci, indeks: null, gz: new Map() };
   const slot = muatanPeta;
   if (!slot.indeks) slot.indeks = bangunIndeksPeta(semua);
 
   const k = kunciWilayah(kecamatan);
-  const ada = slot.gz.get(k);
+  const simpan = utuh && k ? `${k}|utuh` : k;
+  const ada = slot.gz.get(simpan);
   if (ada) return ada;
 
-  const gz = gzip(JSON.stringify({ success: true, data: isiPeta(slot.indeks, kecamatan) }));
+  const gz = gzip(JSON.stringify({ success: true, data: isiPeta(slot.indeks, kecamatan, utuh) }));
   if (k && !slot.indeks.perKecamatan.has(k)) return gz;
-  slot.gz.set(k, gz);
+  slot.gz.set(simpan, gz);
   // Janji yang gagal dibuang supaya permintaan berikutnya mencoba lagi.
   gz.catch(() => {
-    if (slot.gz.get(k) === gz) slot.gz.delete(k);
+    if (slot.gz.get(simpan) === gz) slot.gz.delete(simpan);
   });
   return gz;
 };
@@ -3286,10 +3525,11 @@ exports.getSebaranPeta = jalankan(async (req, res) => {
   // selesai hampir tidak pernah datang sendiri (halaman ini juga menanyakan
   // ulang tiap 20 detik selama belum siap), dan tanpa ini mereka semua
   // membangun muatan yang sama bersamaan.
-  const gz = await muatanPetaUntuk(semua, kunci, rapikan(req.query.kecamatan));
+  const gz = await muatanPetaUntuk(semua, kunci, rapikan(req.query.kecamatan), lihatUtuh(req));
 
   res.type('application/json');
-  res.set('Vary', 'Accept-Encoding');
+  // Authorization: cache peramban milik super admin tidak boleh menjawab akun lain.
+  res.set('Vary', 'Accept-Encoding, Authorization');
   // Selama penyusuran belum utuh, halaman menanyakan ulang tiap 20 detik untuk
   // melihat kemajuannya — jawaban dari cache peramban akan membuat kemajuan itu
   // membeku. Setelah utuh, dua menit: membuka ulang halaman peta (F5, atau

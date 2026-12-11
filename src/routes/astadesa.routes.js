@@ -14,6 +14,7 @@ const controller = require('../controllers/astadesa.controller');
 const { auth, isDinasLihatAstaDesa } = require('../middlewares/auth');
 const { PERAN_PELIHAT_CORE } = require('../config/peranDpmd');
 const logger = require('../utils/logger');
+const { lihatUtuh, penyamarBintang } = require('../utils/samarkanIdentitas');
 
 /**
  * Pegawai internal DPMD lolos ke seluruh rute. Selain itu hanya akun dinas
@@ -41,6 +42,14 @@ const izinkanAstaDesa = async (req, res, next) => {
 
 router.use(auth);
 router.use(izinkanAstaDesa);
+// Nama & NIK warga utuh hanya untuk super admin; peran lain melihat bintang.
+router.use(penyamarBintang);
+
+// Tanpa ini NIK bisa ditebak digit demi digit lewat kotak pencarian.
+const tolakCariNomor = (req, res, next) => {
+  if (lihatUtuh(req) || !/\d{5,}/.test(String(req.query.search || '').replace(/[\s.-]/g, ''))) return next();
+  return res.status(403).json({ success: false, message: 'Pencarian dengan NIK atau nomor KK hanya untuk super admin.' });
+};
 
 router.get('/status', controller.getStatus);
 // Tab Ringkasan dan Petugas menggambar paling banyak 20 petugas teratas. Rute API
@@ -50,7 +59,7 @@ router.get('/ringkasan', (req, res, next) => {
   next();
 }, controller.getRingkasan);
 router.get('/sebaran', controller.getSebaran);
-router.get('/sensus', controller.getSensus);
+router.get('/sensus', tolakCariNomor, controller.getSensus);
 router.get('/demografi', controller.getDemografi);
 router.get('/demografi/kategori', controller.getKategoriSensus);
 // Bahan ekspor: seluruh rincian per kecamatan DAN per desa dalam satu muatan.
@@ -59,7 +68,7 @@ router.get('/demografi/wilayah', controller.getDemografiWilayah);
 router.get('/demografi/nama', controller.getDemografiNama);
 // Harus berdiri SEBELUM '/sensus/:id' di kaki berkas ini, kalau tidak 'ekspor'
 // akan terbaca sebagai sebuah id sensus.
-router.get('/sensus/ekspor', controller.getSensusEkspor);
+router.get('/sensus/ekspor', tolakCariNomor, controller.getSensusEkspor);
 router.get('/pengguna', controller.getPengguna);
 router.get('/layer', controller.getLayer);
 router.get('/pesan', controller.getPesan);
