@@ -2,6 +2,7 @@ const express = require('express');
 const absensiController = require('../controllers/absensi.controller');
 const lhkp = require('../controllers/lhkpPerangkat.controller');
 const attendanceAwardService = require('../services/attendanceAward.service');
+const prisma = require('../config/prisma');
 const { auth, checkAbsensiAdmin, requireSuperadmin } = require('../middlewares/auth');
 const { sembunyikanFotoPresensi } = require('../middlewares/sembunyikanFotoPresensi');
 
@@ -52,6 +53,37 @@ router.delete('/lhkp/kegiatan/:id', ...swalayan, lhkp.hapusKegiatan);
 router.post('/lhkp/kirim', ...swalayan, lhkp.kirimLhkp);
 router.get('/leaderboard', ...swalayan, absensiController.getLeaderboard);
 router.post('/lhkp/batal', ...swalayan, lhkp.batalkanLhkp);
+// Aparatur aktif sedesa yang berulang tahun hari ini (bentuk data = /pegawai/birthdays/today).
+router.get('/ulang-tahun', ...swalayan, async (req, res) => {
+  try {
+    if (!req.user.desa_id) return res.json({ success: true, data: [] });
+    const now = new Date();
+    // Tanggal taksiran impor Dapur Desa (1 Januari) bukan tanggal lahir asli, jadi dilewati.
+    const rows = await prisma.$queryRaw`
+      SELECT id, nama_lengkap, jabatan, tanggal_lahir, file_pas_foto
+      FROM aparatur_desa
+      WHERE desa_id = ${BigInt(req.user.desa_id)}
+        AND status = 'Aktif'
+        AND tanggal_lahir_taksiran = false
+        AND EXTRACT(MONTH FROM tanggal_lahir) = ${now.getMonth() + 1}
+        AND EXTRACT(DAY FROM tanggal_lahir) = ${now.getDate()}
+      ORDER BY nama_lengkap
+    `;
+    res.json({
+      success: true,
+      data: rows.map((a) => ({
+        id: a.id,
+        nama: a.nama_lengkap,
+        jabatan: a.jabatan || '-',
+        avatar: a.file_pas_foto ? `/uploads/aparatur_desa_files/${a.file_pas_foto}` : null,
+        tanggal_lahir: a.tanggal_lahir,
+      })),
+    });
+  } catch (error) {
+    console.error('[Ulang tahun perangkat] Gagal:', error);
+    res.status(500).json({ success: false, message: 'Gagal mengambil data ulang tahun' });
+  }
+});
 }
 router.get('/success-messages', ...swalayan, absensiController.getSuccessMessages);
 if (!perangkat) {
