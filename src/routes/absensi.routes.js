@@ -4,6 +4,7 @@ const lhkp = require('../controllers/lhkpPerangkat.controller');
 const attendanceAwardService = require('../services/attendanceAward.service');
 const prisma = require('../config/prisma');
 const { auth, checkAbsensiAdmin, requireSuperadmin } = require('../middlewares/auth');
+const { catatAbsenDitolak } = require('../middlewares/catatAbsenDitolak');
 const { sembunyikanFotoPresensi } = require('../middlewares/sembunyikanFotoPresensi');
 
 /**
@@ -38,8 +39,8 @@ router.get('/check-eligible', ...swalayan, absensiController.checkEligible);
 router.get('/today', ...swalayan, absensiController.getToday);
 router.get('/history', ...swalayan, absensiController.getHistory);
 router.get('/menit-kerja', ...swalayan, absensiController.getMenitKerja);
-router.post('/clock-in', ...swalayan, absensiController.clockIn);
-router.post('/clock-out', ...swalayan, absensiController.clockOut);
+router.post('/clock-in', ...swalayan, catatAbsenDitolak('masuk'), absensiController.clockIn);
+router.post('/clock-out', ...swalayan, catatAbsenDitolak('keluar'), absensiController.clockOut);
 router.post('/izin', ...swalayan, absensiController.submitIzin);
 router.post('/register-device', ...swalayan, absensiController.registerDevice);
 if (perangkat) {
@@ -114,6 +115,7 @@ router.get('/admin/pegawai-absensi', auth, checkAbsensiAdmin, absensiController.
 router.get('/admin/presensi-kosong', auth, checkAbsensiAdmin, absensiController.getMissingAttendance);
 router.get('/admin/settings', auth, checkAbsensiAdmin, absensiController.getSettings);
 router.put('/admin/settings', auth, checkAbsensiAdmin, absensiController.updateSettings);
+router.get('/admin/ditolak', auth, checkAbsensiAdmin, absensiController.daftarDitolakAdmin);
 
 // Khusus perangkat desa: desa yang belum punya titik kantor & reset akun.
 // Didaftarkan sebelum '/admin/:id' agar tidak tertangkap sebagai id absensi.

@@ -1064,6 +1064,7 @@ const absensiController = {
         const titik = await resolveTitikAbsen(userId, parseFloat(latitude), parseFloat(longitude), today, kantorPD);
 
         if (!titik.diterima) {
+          res.locals.absenDitolak = { jarak: titik.terdekat?.jarak, radius: titik.terdekat?.radius, titik: titik.terdekat?.label };
           return res.status(400).json({ success: false, message: pesanTerlaluJauh(titik) });
         }
 
@@ -1279,6 +1280,7 @@ const absensiController = {
         const titik = await resolveTitikAbsen(userId, parseFloat(latitude), parseFloat(longitude), existing.tanggal, kantorPD);
 
         if (!titik.diterima) {
+          res.locals.absenDitolak = { jarak: titik.terdekat?.jarak, radius: titik.terdekat?.radius, titik: titik.terdekat?.label };
           return res.status(400).json({ success: false, message: pesanTerlaluJauh(titik) });
         }
 
@@ -1642,6 +1644,63 @@ const absensiController = {
     } catch (error) {
       logger.error('[Absensi] Daftar cuti admin error:', error);
       return res.status(500).json({ success: false, message: 'Gagal memuat pengajuan cuti' });
+    }
+  },
+
+  /**
+   * Admin/operator desa: percobaan absen yang ditolak sistem pada satu tanggal, beserta hasil akhir hari itu.
+   * GET /api/absensi(-perangkat)/admin/ditolak?tanggal=YYYY-MM-DD
+   */
+  async daftarDitolakAdmin(req, res) {
+    try {
+      const tanggal = req.query.tanggal || getWIB().dateString;
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(tanggal)) return res.status(400).json({ success: false, message: 'Format tanggal tidak valid' });
+      const { userWhere, error } = await filterAdmin(req);
+      if (error) return res.status(400).json({ success: false, message: error });
+
+      // Saring desa/kecamatan di SQL, bukan sesudah LIMIT, agar baris desa yang dipilih tidak terpotong.
+      let saringUser = '';
+      const param = [tanggal, kelompokDari(req)];
+      if (userWhere.desa_id !== undefined) {
+        const ids = (await prisma.users.findMany({ where: userWhere, select: { id: true } })).map((u) => String(u.id));
+        if (!ids.length) return res.json({ success: true, data: [], meta: { tanggal, total: 0 } });
+        saringUser = ` AND "user_id" IN (${ids.map(() => '?').join(', ')})`;
+        param.push(...ids);
+      }
+      // Urut terawal: percobaan pagi (bukti keluhan telat) yang paling penting tidak boleh terpotong.
+      const rows = await kueri(
+        `SELECT "id","user_id","jenis",to_char("waktu" AT TIME ZONE 'Asia/Jakarta','HH24:MI:SS') AS "jam","status_http","kode","alasan","latitude","longitude","akurasi","jarak","radius","titik" FROM "absensi_ditolak" WHERE "tanggal" = ? AND "kelompok" = ?${saringUser} ORDER BY "waktu" ASC LIMIT 1000`,
+        param,
+      );
+      const idUnik = [...new Set(rows.map((r) => String(r.user_id)))].map(BigInt);
+      // Pemilik di luar cakupan (userWhere) dibuang: operator desa hanya melihat desanya.
+      const pemilik = idUnik.length ? await ambilUserPD({ ...userWhere, id: { in: idUnik } }) : [];
+      const petaUser = new Map(pemilik.map((u) => [String(u.id), { id: u.id, name: u.name, avatar: u.avatar, pegawai: u.pegawai, desa: u.desa }]));
+      const terlihat = rows.filter((r) => petaUser.has(String(r.user_id)));
+
+      const jamWib = (d) => (d ? new Date(d).toLocaleTimeString('en-GB', { timeZone: 'Asia/Jakarta', hour12: false }) : null);
+      const hasil = terlihat.length
+        ? await prisma.absensi_pegawai.findMany({
+          where: { tanggal: new Date(`${tanggal}T00:00:00.000Z`), user_id: { in: [...petaUser.keys()].map(BigInt) } },
+          select: { user_id: true, status: true, jam_masuk: true, jam_keluar: true },
+        })
+        : [];
+      const petaHasil = new Map(hasil.map((a) => [String(a.user_id), { status: a.status, jam_masuk: jamWib(a.jam_masuk), jam_keluar: jamWib(a.jam_keluar) }]));
+
+      return res.json({
+        success: true,
+        data: terlihat.map((r) => ({
+          ...r,
+          id: String(r.id),
+          user_id: String(r.user_id),
+          user: petaUser.get(String(r.user_id)),
+          hasil: petaHasil.get(String(r.user_id)) || null,
+        })),
+        meta: { tanggal, total: terlihat.length },
+      });
+    } catch (error) {
+      logger.error('[Absensi] Daftar ditolak admin error:', error);
+      return res.status(500).json({ success: false, message: 'Gagal memuat absen ditolak' });
     }
   },
 
