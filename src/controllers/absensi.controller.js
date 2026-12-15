@@ -2172,8 +2172,9 @@ const absensiController = {
           device_registered: !!user?.device_id,
           is_holiday: effectiveHoliday,
           holiday_reason: effectiveReason,
-          // null = foto biasa; larik = wajib bergaya sesuai salah satu template ini
-          gaya_foto: gaya.template.length && gaya.pegawai.includes(String(userId)) ? gaya.template : null,
+          // null = foto biasa; larik = wajib bergaya sesuai salah satu template ini.
+          // Absen masuk selalu foto biasa (permintaan user 15 Des); gaya hanya untuk pulang.
+          gaya_foto: null,
           gaya_foto_pulang: gaya.template_pulang.length && gaya.pegawai.includes(String(userId)) ? gaya.template_pulang : null,
           lokasi_absen: [
             { label: 'Kantor DPMD', latitude: KANTOR_LAT, longitude: KANTOR_LNG, radius_meter: MAX_DISTANCE_METERS, khusus: false },
