@@ -30,8 +30,10 @@ function dateKey(date) {
 
 function formatMinutes(minutes) {
   if (minutes === null || minutes === undefined) return '-';
-  const hours = Math.floor(minutes / 60);
-  const mins = Math.round(minutes % 60);
+  // Bulatkan dulu: 539,7 menit harus jadi 09:00, bukan 08:60.
+  const total = Math.round(minutes);
+  const hours = Math.floor(total / 60);
+  const mins = total % 60;
   return `${String(hours).padStart(2, '0')}:${String(mins).padStart(2, '0')}`;
 }
 
