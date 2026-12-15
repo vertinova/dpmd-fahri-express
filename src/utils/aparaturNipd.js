@@ -163,6 +163,9 @@ const ITEM_VERIFIKASI = [
 ];
 const KUNCI_ITEM = new Set(ITEM_VERIFIKASI.map((item) => item.key));
 
+// BPJS Ketenagakerjaan tidak lagi syarat NIPD: boleh kosong, bila ada tetap diperiksa.
+const OPSIONAL_NIPD = new Set(['bpjs_ketenagakerjaan_nomor', 'file_bpjs_ketenagakerjaan']);
+
 const terisi = (nilai) => nilai !== null && nilai !== undefined && String(nilai).trim() !== '';
 
 /** Item yang berlaku untuk satu aparatur, beserta apakah isinya ada. */
@@ -172,8 +175,8 @@ const itemBerlaku = (aparatur) => {
 	return ITEM_VERIFIKASI.map((item) => {
 		let ada = true;
 		if (item.jenis === 'berkas') ada = terisi(aparatur[item.key]);
-		else if (item.kolom && !item.wajib) ada = berhakNipd ? item.kolom.every((kolom) => terisi(aparatur[kolom])) : item.kolom.some((kolom) => terisi(aparatur[kolom]));
-		return { ...item, ada, wajib: item.wajib || berhakNipd };
+		else if (item.kolom && !item.wajib) ada = berhakNipd ? item.kolom.filter((kolom) => !OPSIONAL_NIPD.has(kolom)).every((kolom) => terisi(aparatur[kolom])) : item.kolom.some((kolom) => terisi(aparatur[kolom]));
+		return { ...item, ada, wajib: item.wajib || (berhakNipd && !OPSIONAL_NIPD.has(item.key)) };
 	}).filter((item) => item.wajib || item.ada);
 };
 

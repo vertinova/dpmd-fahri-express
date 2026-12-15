@@ -196,8 +196,20 @@ describe('jabatan ber-NIPD: semua persyaratan harus lengkap dan sesuai', () => {
 		expect(ringkasVerifikasi(lengkap, tanpaKk)).toBeNull();
 	});
 
-	it('hanya satu nomor BPJS terisi → belum lengkap', () => {
-		expect(ringkasVerifikasi({ ...lengkap, bpjs_ketenagakerjaan_nomor: null }, semuaSesuai)).toBe('ditolak');
+	it('nomor BPJS Kesehatan kosong → belum lengkap', () => {
+		expect(ringkasVerifikasi({ ...lengkap, bpjs_kesehatan_nomor: null }, semuaSesuai)).toBe('ditolak');
+	});
+
+	it('BPJS Ketenagakerjaan (nomor & kartu) kosong → tetap bisa terverifikasi', () => {
+		const { file_bpjs_ketenagakerjaan, ...tanpa } = semuaSesuai;
+		expect(file_bpjs_ketenagakerjaan).toBeDefined();
+		const baris = { ...lengkap, bpjs_ketenagakerjaan_nomor: null, file_bpjs_ketenagakerjaan: null };
+		expect(ringkasVerifikasi(baris, tanpa)).toBe('terverifikasi');
+		expect(catatanUntukDesa(baris, tanpa)).toBeNull();
+	});
+
+	it('kartu BPJS Ketenagakerjaan ada tapi tidak sesuai → tetap ditolak', () => {
+		expect(ringkasVerifikasi(lengkap, { ...semuaSesuai, file_bpjs_ketenagakerjaan: { status: 'tidak_sesuai', catatan: 'buram' } })).toBe('ditolak');
 	});
 
 	it.each(['Kepala Desa', 'Ketua BPD', 'Staf Desa'])('%s tidak ber-NIPD: cukup SK & KTP', (jabatan) => {
