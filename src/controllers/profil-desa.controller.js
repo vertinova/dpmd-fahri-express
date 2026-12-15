@@ -1,6 +1,7 @@
 const prisma = require('../config/prisma');
 const path = require('path');
 const fs = require('fs').promises;
+const ActivityLogger = require('../utils/activityLogger');
 
 /**
  * Get profil desa for logged-in user's desa
@@ -105,8 +106,6 @@ const updateProfilDesa = async (req, res) => {
       luas_wilayah,
       alamat_kantor,
       radius_ke_kecamatan,
-      latitude,
-      longitude,
     } = req.body;
 
     // Prepare update data
@@ -125,17 +124,18 @@ const updateProfilDesa = async (req, res) => {
       luas_wilayah: luas_wilayah || null,
       alamat_kantor: alamat_kantor || null,
       radius_ke_kecamatan: radius_ke_kecamatan || null,
-      latitude: latitude ? parseFloat(latitude) : null,
-      longitude: longitude ? parseFloat(longitude) : null,
+      // latitude/longitude sengaja tidak diterima: titik kantor (acuan presensi
+      // perangkat desa) hanya diatur Bidang Pemdes lewat setLokasiDesa.
     };
+
+    // Data lama dipakai untuk menghapus foto lama dan untuk log aktivitas
+    const existingProfile = await prisma.profil_desas.findUnique({
+      where: { desa_id: BigInt(desa_id) },
+    });
 
     // Handle file upload for foto_kantor_desa
     if (req.file) {
       // Delete old file if exists
-      const existingProfile = await prisma.profil_desas.findUnique({
-        where: { desa_id: BigInt(desa_id) },
-      });
-
       if (existingProfile?.foto_kantor_desa_path) {
         const oldFilePath = path.join(
           __dirname,
@@ -195,6 +195,30 @@ const updateProfilDesa = async (req, res) => {
 
     // Remove desas property
     delete result.desas;
+
+    // Log aktivitas operator desa untuk Bidang Pemdes: hanya kolom yang berubah
+    const berubah = Object.keys(updateData).filter(
+      (k) => String(existingProfile?.[k] ?? '') !== String(updateData[k] ?? '')
+    );
+    if (berubah.length) {
+      const pilih = (sumber) => Object.fromEntries(berubah.map((k) => [k, sumber?.[k] ?? null]));
+      ActivityLogger.log({
+        userId: BigInt(String(req.user.id)),
+        userName: req.user.name,
+        userRole: req.user.role,
+        bidangId: 6, // Pemdes
+        module: 'profil_desa',
+        action: existingProfile ? 'update' : 'create',
+        entityType: 'profil_desas',
+        entityId: BigInt(desa_id),
+        entityName: profilDesa.desas?.nama || null,
+        description: `${req.user.name} memperbarui Profil Desa ${profilDesa.desas?.nama || ''}: ${berubah.join(', ')}`,
+        oldValue: existingProfile ? pilih(existingProfile) : null,
+        newValue: pilih(updateData),
+        ipAddress: ActivityLogger.getIpFromRequest(req),
+        userAgent: ActivityLogger.getUserAgentFromRequest(req),
+      }).catch(() => {});
+    }
 
     res.json({
       success: true,

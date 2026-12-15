@@ -637,6 +637,7 @@ app.use('/api/bhprd-t3', bhprdT3Routes); // BHPRD Tahap 3
 // Pemdes Aparatur Desa routes (bidang-level, from local DB)
 app.use('/api/pemdes/aparatur-desa', pemdesAparaturRoutes);
 app.use('/api/pemdes/akun-perangkat', require('./routes/akunPerangkat.routes')); // Kelola akun presensi perangkat desa
+app.use('/api/pemdes/log-operator-desa', require('./routes/pemdesLogOperator.routes')); // Log aktivitas operator desa ranah Pemdes
 
 // Pemdes Profil Desa routes (bidang-level, all desas)
 app.use('/api/pemdes/profil-desa', pemdesProfilDesaRoutes);

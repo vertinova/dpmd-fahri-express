@@ -32,7 +32,7 @@ const DESA_PERMISSIONS = [
   {
     key: 'aparatur-desa',
     label: 'Aparatur Desa',
-    description: 'Kelola data perangkat desa, termasuk Profil Desa dan titik lokasi kantor desa untuk presensi.',
+    description: 'Kelola data perangkat desa dan Profil Desa. Titik lokasi kantor untuk presensi diatur Bidang Pemdes.',
   },
   {
     key: 'bankeu',
