@@ -113,3 +113,19 @@ test('admin per kecamatan: perorangan & antar desa sebatas kecamatan itu', async
   expect(nama(d.categories[0])).toEqual(['Nama 1', 'Nama 3']);
   expect(d.desa_categories.map((c) => nama(c))).toEqual([['Alfa', 'Beta']]);
 });
+
+test('swalayan: permintaan serentak memakai satu hitungan sekabupaten (cache 1 menit)', async () => {
+  const prisma = require('../../config/prisma');
+  const sebelum = prisma.absensi_pegawai.findMany.mock.calls.length;
+  // Periode lain dari tes pertama supaya tidak memakai isi cache yang sudah ada.
+  const q = { periode: 'bulan', bulan: '11', tahun: '2026' };
+  const [a, b] = await Promise.all([
+    panggil({ user: { id: 1, role: 'perangkat_desa' }, query: q }),
+    panggil({ user: { id: 3, role: 'perangkat_desa' }, query: q }),
+  ]);
+  expect(prisma.absensi_pegawai.findMany.mock.calls.length - sebelum).toBe(1);
+  // Cakupan desa & kecamatan tetap milik masing-masing akun.
+  expect(a.body.data.categories[0].label).toBe('Desa Alfa');
+  expect(b.body.data.categories[0].label).toBe('Desa Beta');
+  expect(b.body.data.saya).toEqual({ user_id: 3, desa_id: 2 });
+});

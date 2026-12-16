@@ -626,27 +626,61 @@ async function peringkatPerangkat(req, mulai, selesai) {
     }
   }
 
-  const [users, { jamMasuk }] = await Promise.all([ambilUserPD(userWhere), getAbsensiSettings('perangkat_desa')]);
-  const { candidates, lateThreshold } = await attendanceAwardService.gatherCandidates(mulai, selesai, { users, jamMasuk });
-  const desaUser = new Map(users.map((u) => [String(u.id), u.desa]));
+  // Antar desa: semua cakupan selain satu desa. Cakupan terurut sempit → luas.
+  const cakupanDesa = cakupan.filter((c) => c.key !== 'desa');
+  const bahan = swalayan
+    ? await bahanPeringkatSwalayan(mulai, selesai)
+    : await hitungBahanPeringkat(userWhere, mulai, selesai, cakupanDesa[cakupanDesa.length - 1]);
 
-  const categories = cakupan.map((c) => {
+  const peringkatOrang = (c) => {
     const hasil = attendanceAwardService.rankCandidates(
-      candidates.filter((k) => dalamCakupan(c, k.user.desa?.id, k.user.desa?.kecamatan?.id)), lateThreshold, c,
+      bahan.candidates.filter((k) => dalamCakupan(c, k.user.desa?.id, k.user.desa?.kecamatan?.id)), bahan.lateThreshold, c,
     );
     hasil.ranking.forEach((r) => {
-      const d = desaUser.get(String(r.user_id));
+      const d = bahan.desaUser.get(String(r.user_id));
       r.keterangan = [r.jabatan !== '-' && r.jabatan, d && `Desa ${d.nama}`, `${r.attendance_days} hari hadir`, `datang ${r.average_arrival}`]
         .filter(Boolean).join(' • ');
     });
     return hasil;
-  });
+  };
+  // Peringkat sekabupaten akun perangkat sama untuk semua orang: dihitung sekali per isi cache.
+  const categories = cakupan.map((c) => (swalayan && c.key === 'kabupaten' ? (bahan.kabupaten ||= peringkatOrang(c)) : peringkatOrang(c)));
+  const desaCategories = bahan.daftarDesa ? cakupanDesa.map((c) => rankDesa(bahan.daftarDesa, bahan.skorPerDesa, bahan.hariKerja, c)) : [];
 
-  // Antar desa: semua cakupan selain satu desa. Cakupan terurut sempit → luas.
-  const cakupanDesa = cakupan.filter((c) => c.key !== 'desa');
-  let desaCategories = [];
-  if (cakupanDesa.length) {
-    const terluas = cakupanDesa[cakupanDesa.length - 1];
+  return {
+    categories,
+    desa_categories: desaCategories,
+    ...(swalayan ? { saya: { user_id: Number(req.user.id), desa_id: desaSaya ? Number(desaSaya.id) : null } } : {}),
+  };
+}
+
+// Tab Peringkat dibuka ratusan perangkat sekaligus saat jam pulang; menghitung ulang
+// sekabupaten tiap permintaan (±175 ms CPU) membuat backend macet 16 Des 2026.
+const CACHE_PERINGKAT_MS = 60 * 1000;
+const cachePeringkat = new Map(); // 'mulai|selesai' → { sampai, janji }
+
+/** Bahan peringkat akun perangkat (selalu sekabupaten), dipakai bersama selama satu menit. */
+function bahanPeringkatSwalayan(mulai, selesai) {
+  const kunci = `${formatDateKey(mulai)}|${formatDateKey(selesai)}`;
+  const sekarang = Date.now();
+  const ada = cachePeringkat.get(kunci);
+  if (ada && ada.sampai > sekarang) return ada.janji;
+  for (const [k, v] of cachePeringkat) if (v.sampai <= sekarang) cachePeringkat.delete(k);
+  // Janji disimpan, bukan hasilnya: permintaan serentak menunggu satu hitungan yang sama.
+  const janji = hitungBahanPeringkat({ is_active: true, role: 'perangkat_desa' }, mulai, selesai, { key: 'kabupaten' });
+  cachePeringkat.set(kunci, { sampai: sekarang + CACHE_PERINGKAT_MS, janji });
+  janji.catch(() => cachePeringkat.delete(kunci));
+  return janji;
+}
+
+/** Data mentah peringkat: kandidat perorangan + skor per desa untuk cakupan terluas (bila ada). */
+async function hitungBahanPeringkat(userWhere, mulai, selesai, terluas) {
+  const [users, { jamMasuk }] = await Promise.all([ambilUserPD(userWhere), getAbsensiSettings('perangkat_desa')]);
+  const { candidates, lateThreshold } = await attendanceAwardService.gatherCandidates(mulai, selesai, { users, jamMasuk });
+  const desaUser = new Map(users.map((u) => [String(u.id), u.desa]));
+  const bahan = { candidates, lateThreshold, desaUser, daftarDesa: null, skorPerDesa: null, hariKerja: 0 };
+
+  if (terluas) {
     const desas = await prisma.desas.findMany({
       where: { ...(terluas.kecId ? { kecamatan_id: BigInt(terluas.kecId) } : {}), aparatur_desa: { some: FILTER_APARATUR_PRESENSI } },
       select: {
@@ -682,15 +716,11 @@ async function peringkatPerangkat(req, mulai, selesai) {
     // Hari kerja sampai hari ini saja, agar periode berjalan tidak menekan persentase.
     const hariIni = getWIB().dateString;
     const akhir = formatDateKey(selesai) < hariIni ? formatDateKey(selesai) : hariIni;
-    const hariKerja = formatDateKey(mulai) <= akhir ? hariKerjaRentang(formatDateKey(mulai), akhir).length : 0;
-    desaCategories = cakupanDesa.map((c) => rankDesa(daftarDesa, skorPerDesa, hariKerja, c));
+    bahan.hariKerja = formatDateKey(mulai) <= akhir ? hariKerjaRentang(formatDateKey(mulai), akhir).length : 0;
+    bahan.daftarDesa = daftarDesa;
+    bahan.skorPerDesa = skorPerDesa;
   }
-
-  return {
-    categories,
-    desa_categories: desaCategories,
-    ...(swalayan ? { saya: { user_id: Number(req.user.id), desa_id: desaSaya ? Number(desaSaya.id) : null } } : {}),
-  };
+  return bahan;
 }
 
 /** Push + lonceng ke operator desa (izin aparatur-desa) dari desa si perangkat. Galat ditelan pemanggil. */
